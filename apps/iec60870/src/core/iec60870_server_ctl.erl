@@ -226,6 +226,8 @@ code_change(_OldVsn, State, _Extra) ->
 %%% Owner messages, relayed from an iec60870_rgroup (see relay/3)
 %%%===================================================================
 
+handle_owner({connected, Peer}, Conn, State) ->
+    {noreply, cb_event({connected, Conn, Peer}, State)};
 handle_owner(activated, Conn, State) ->
     send_end_of_init(Conn, State),
     {noreply, cb_event({activated, Conn}, State)};

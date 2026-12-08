@@ -33,11 +33,11 @@ to its `m:iec60870_rgroup` by peer address.
 %% ranch_protocol
 -export([start_link/3]).
 %% owner API
--export([send_asdu/2, send_asdu/3, stop/1]).
+-export([send_asdu/2, send_asdu/3, stop/1, info/1]).
 %% gen_statem
 -export([init/1, callback_mode/0, handle_event/4, terminate/3, code_change/4]).
 
--export_type([params/0, owner_msg/0, closed_reason/0]).
+-export_type([params/0, owner_msg/0, closed_reason/0, peer/0]).
 
 -type params() :: #{k := 1..32767, w := 1..32767,
                     t1 := pos_integer(), t2 := pos_integer(), t3 := pos_integer(),
@@ -49,9 +49,17 @@ to its `m:iec60870_rgroup` by peer address.
                        | {socket_error, term()}
                        | {protocol_error, term()}.
 
--doc "Messages the owner receives, all shaped `{iec60870, ConnPid, Payload}`.".
+-doc "The remote end of a connection: IP address and TCP port.".
+-type peer() :: {inet:ip_address(), inet:port_number()}.
+
+-doc """
+Messages the owner receives, all shaped `{iec60870, ConnPid, Payload}`.
+`{connected, Peer}` is always the first one, sent right after the owner is
+resolved.
+""".
 -type owner_msg() ::
-        {iec60870, pid(), activated}
+        {iec60870, pid(), {connected, peer()}}
+      | {iec60870, pid(), activated}
       | {iec60870, pid(), deactivated}
       | {iec60870, pid(), {asdu, #asdu{}}}
       | {iec60870, pid(), {released, non_neg_integer()}}
@@ -82,6 +90,7 @@ carried it. `undefined` (from `send_asdu/2`) is never echoed.
     error_tag                :: atom(),
     owner                    :: pid(),
     owner_mon                :: reference(),
+    peer                     :: peer(),
     params                   :: params(),
     asdu_opts                :: iec60870_asdu:opts(),
     buf = <<>>               :: binary(),
@@ -133,6 +142,15 @@ redundancy group uses this to release its event buffer.
 send_asdu(Conn, #asdu{} = Asdu, Tag) ->
     gen_statem:cast(Conn, {send_asdu, Asdu, Tag}).
 
+-doc """
+A snapshot of the connection, for monitoring: `state` is `connected` (data
+transfer stopped, STOPDT) or `active` (STARTDT), `peer` the remote address.
+Exits if the connection is gone or does not answer within 5 s.
+""".
+-spec info(gen_statem:server_ref()) -> #{state := connected | active, peer := peer()}.
+info(Conn) ->
+    gen_statem:call(Conn, info, 5000).
+
 -doc "Close the connection without notifying the owner (the owner asked).".
 -spec stop(gen_statem:server_ref()) -> ok.
 stop(Conn) ->
@@ -145,7 +163,8 @@ stop(Conn) ->
 -spec init({ranch:ref(), module(), map()}) -> no_return().
 init({Ref, Transport, ProtoOpts}) ->
     {ok, Socket} = ranch:handshake(Ref),
-    Owner = resolve_owner(maps:get(owner, ProtoOpts), Transport, Socket),
+    {ok, Peer} = Transport:peername(Socket),
+    Owner = resolve_owner(maps:get(owner, ProtoOpts), Peer, Socket, Transport),
     Mon = monitor(process, Owner),
     Params = validate_params(
                maps:merge(?DEFAULT_PARAMS, maps:get(params, ProtoOpts, #{}))),
@@ -153,9 +172,10 @@ init({Ref, Transport, ProtoOpts}) ->
     ok = Transport:setopts(Socket, [{active, once}]),
     Data = #data{transport = Transport, socket = Socket,
                  ok_tag = OkT, closed_tag = ClosedT, error_tag = ErrT,
-                 owner = Owner, owner_mon = Mon,
+                 owner = Owner, owner_mon = Mon, peer = Peer,
                  params = Params,
                  asdu_opts = maps:with([cot_size, coa_size, ioa_size], Params)},
+    notify(Data, {connected, Peer}),
     gen_statem:enter_loop(?MODULE, [], connected, Data).
 
 -spec callback_mode() -> gen_statem:callback_mode_result().
@@ -164,10 +184,9 @@ callback_mode() ->
 
 %% A static pid is the owner directly (phase 2-4 style, direct embedding); a
 %% 1-arity fun is resolved against the peer IP (phase 5 group assignment).
-resolve_owner(Pid, _Transport, _Socket) when is_pid(Pid) ->
+resolve_owner(Pid, _Peer, _Socket, _Transport) when is_pid(Pid) ->
     Pid;
-resolve_owner(Fun, Transport, Socket) when is_function(Fun, 1) ->
-    {ok, {PeerIp, _Port}} = Transport:peername(Socket),
+resolve_owner(Fun, {PeerIp, _Port}, Socket, Transport) when is_function(Fun, 1) ->
     case Fun(PeerIp) of
         {ok, Pid} when is_pid(Pid) ->
             Pid;
@@ -262,6 +281,8 @@ handle_event(cast, {send_asdu, Asdu, Tag}, _State, Data0) ->
     {keep_state, enqueue(Asdu, Tag, Data0)};
 handle_event(cast, stop, _State, _Data) ->
     {stop, normal};
+handle_event({call, From}, info, State, #data{peer = Peer}) ->
+    {keep_state_and_data, [{reply, From, #{state => State, peer => Peer}}]};
 
 handle_event(_Type, _Event, _State, _Data) ->
     keep_state_and_data.

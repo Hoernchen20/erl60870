@@ -55,7 +55,13 @@ the `m:iec60870_asdu` builders).
                        test => boolean(),
                        orig_addr => 0..255}.
 
--type conn_event() :: {activated, pid()}
+-doc """
+Connection lifecycle, as passed to `c:connection_event/2`: `connected` when a
+master connects (with its address; always the first event of a connection),
+`activated` / `deactivated` on STARTDT / STOPDT, `down` when it is gone.
+""".
+-type conn_event() :: {connected, pid(), iec60870_104_conn:peer()}
+                    | {activated, pid()}
                     | {deactivated, pid()}
                     | {down, pid(), term()}.
 

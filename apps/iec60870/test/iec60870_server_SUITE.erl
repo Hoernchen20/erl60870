@@ -33,13 +33,15 @@
          end_of_init_disabled/1, background_scan_always_sent/1,
          parameter_set_ok/1, parameter_set_rejected/1,
          parameter_set_no_callback/1, parameter_activate_ok/1]).
+-export([connection_events/1]).
 
 %% used as the callback module by callback_explicit_dump/1, the command /
 %% clock sync / counter interrogation / parameter cases; behaviour picked by
 %% magic IOAs, relayed to the `test' pid stashed in the init args (see
 %% with_callback/1)
 -export([init/1, interrogation/3, select/2, execute/2, clock_sync/3,
-         counter_interrogation/3, set_parameter/5, activate_parameter/4]).
+         counter_interrogation/3, set_parameter/5, activate_parameter/4,
+         connection_event/2]).
 
 -define(PARAMS, #{t1 => 20000, t2 => 5000, t3 => 60000}).
 
@@ -63,7 +65,7 @@ all() ->
      parameter_set_ok, parameter_set_rejected, parameter_set_no_callback,
      parameter_activate_ok,
      remove_point, remove_unknown_point, remove_is_ordered_with_updates,
-     remove_without_delete_callback].
+     remove_without_delete_callback, connection_events].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(iec60870),
@@ -109,7 +111,8 @@ server_config(TC, TestPid) when TC =:= direct_single_command;
                                 TC =:= clock_sync_command;
                                 TC =:= parameter_set_ok;
                                 TC =:= parameter_set_rejected;
-                                TC =:= parameter_activate_ok ->
+                                TC =:= parameter_activate_ok;
+                                TC =:= connection_events ->
     with_callback(TestPid);
 server_config(TC, _TestPid) when TC =:= counter_interrogation_station;
                                  TC =:= counter_interrogation_group;
@@ -237,6 +240,13 @@ set_parameter(Coa, Ioa, Value, Qpm, State) ->
 
 activate_parameter(Coa, Ioa, Qpa, State) ->
     relay(State, {activate_parameter, Coa, Ioa, Qpa}),
+    {ok, State}.
+
+%% Tagged apart from `{cb, _}': the command cases assert on the next `{cb, _}'.
+connection_event(Event, #{test := TestPid} = State) when is_pid(TestPid) ->
+    TestPid ! {conn_event, Event},
+    {ok, State};
+connection_event(_Event, State) ->
     {ok, State}.
 
 relay(#{test := TestPid}, Msg) when is_pid(TestPid) ->
@@ -527,6 +537,29 @@ end_of_init_disabled(Config) ->
     S = connect(Config),
     ok = do_startdt(S),
     ok = expect_no_data(S, 300).
+
+%%%===================================================================
+%%% Connection lifecycle: connection_event/2 and iec60870_104_conn:info/1
+%%%===================================================================
+
+connection_events(Config) ->
+    S = connect(Config),
+    {ok, {_, LocalPort}} = inet:sockname(S),
+    Conn = receive
+               {conn_event, {connected, C, {{127, 0, 0, 1}, LocalPort}}} -> C
+           after 2000 -> ct:fail(no_connected_event)
+           end,
+    ?assertEqual(#{state => connected, peer => {{127, 0, 0, 1}, LocalPort}},
+                 iec60870_104_conn:info(Conn)),
+    ok = do_startdt(S),
+    receive {conn_event, {activated, Conn}} -> ok
+    after 2000 -> ct:fail(no_activated_event)
+    end,
+    ?assertMatch(#{state := active}, iec60870_104_conn:info(Conn)),
+    ok = gen_tcp:close(S),
+    receive {conn_event, {down, Conn, peer_closed}} -> ok
+    after 2000 -> ct:fail(no_down_event)
+    end.
 
 %%%===================================================================
 %%% Background scan (update/3 with cot => background)

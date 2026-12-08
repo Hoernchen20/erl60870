@@ -23,7 +23,7 @@ active connection stays open and keeps answering its own direct requests,
 it is just no longer fed group traffic (the `active_standby` of
 `docs/DESIGN.md` section 4 is tracked here, not as a connection state).
 
-Incoming ASDUs and connection lifecycle events (including `activated` /
+Incoming ASDUs and connection lifecycle events (`connected`, `activated` /
 `deactivated`, `docs/DESIGN.md` section 7's `connection_event/2`) are
 relayed to the owning `m:iec60870_server_ctl`, looked up as `{ctl, Name}` in
 `m:iec60870_registry`. `activated` specifically is relayed *synchronously*
@@ -166,6 +166,9 @@ handle_event(info, {iec60870, Conn, {released, Index}}, {active, Conn}, Data) ->
 handle_event(info, {iec60870, _Conn, {released, _Index}}, _State, _Data) ->
     keep_state_and_data;
 
+handle_event(info, {iec60870, Conn, {connected, _} = Payload}, _State, Data) ->
+    _ = relay(Payload, Conn, Data),
+    keep_state_and_data;
 handle_event(info, {iec60870, Conn, {asdu, _} = Payload}, _State, Data) ->
     _ = relay(Payload, Conn, Data),
     keep_state_and_data;
