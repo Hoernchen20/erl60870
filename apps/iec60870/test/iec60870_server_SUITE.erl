@@ -290,6 +290,10 @@ bulk_update_batches(Config) ->
 buffered_until_active(Config) ->
     Server = ?config(server, Config),
     S = connect(Config),
+    %% the update only reaches redundancy groups that exist when it is made;
+    %% a TESTFR answer proves the connection has joined its group
+    ok = send_frame(S, {u, testfr_act}),
+    {u, testfr_con} = recv_frame(S, 2000),
     ok = iec60870_server:update(Server, {1, 100}, #{type => m_sp_na_1, value => true}),
     ok = expect_no_data(S, 300),
     ok = do_startdt(S),
