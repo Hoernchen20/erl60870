@@ -9,7 +9,8 @@ a group this module:
 - drops duplicate IOAs (last write wins) and sorts ascending;
 - emits a `SQ=1` ASDU for every maximal run of consecutive IOAs of length
   >= 2 (chunked so the APDU stays within `t:iec60870_asdu:opts/0` / the
-  249-octet ASDU limit and the 127-object VSQ limit);
+  249-octet ASDU limit and the 127-object VSQ limit), except for the types
+  with time tag, which IEC 60870-5-101 / -104 allow only with `SQ=0`;
 - packs everything else into `SQ=0` ASDUs.
 
 Pure and transport-free; shared by the interrogation dump and the spontaneous
@@ -39,7 +40,11 @@ pack_group({Type, _, _} = Header, Objs, Opts) ->
     Sorted = dedup_sort(Objs),
     Cap1 = cap_sq1(Type, Opts),
     Cap0 = cap_sq0(Type, Opts),
-    {SeqAsdus, Singles} = classify(runs(Sorted), Cap1, Header, [], []),
+    Runs = case iec60870_point:is_timestamped(Type) of
+               true -> [[O] || O <- Sorted];    % SQ=0 only
+               false -> runs(Sorted)
+           end,
+    {SeqAsdus, Singles} = classify(Runs, Cap1, Header, [], []),
     SingleAsdus = [mk(Header, false, C) || C <- chunks(lists:reverse(Singles), Cap0)],
     SeqAsdus ++ SingleAsdus.
 

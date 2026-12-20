@@ -32,6 +32,18 @@ mixed_runs_and_singletons_test() ->
     ?assertEqual([[1, 2, 3]], [ioas(A) || A <- Seqs]),
     ?assertEqual([[10, 20]], [ioas(A) || A <- Flats]).
 
+%% Types with time tag are SQ=0 only (IEC 60870-5-101 / -104 type table):
+%% consecutive IOAs still share one ASDU, each object with its own IOA.
+timestamped_run_is_sq0_test() ->
+    [Asdu] = pack(m_me_tf_1, spontaneous, [me_tf(10, 1.0), me_tf(11, 2.0)]),
+    ?assertEqual(false, Asdu#asdu.sequence),
+    ?assertEqual([10, 11], ioas(Asdu)).
+
+timestamped_types_never_sq1_test() ->
+    Run = [me_tf(N, 1.0) || N <- lists:seq(1, 5)],
+    [?assertEqual([false], [A#asdu.sequence || A <- pack(T, spontaneous, Run)])
+     || T <- [m_sp_tb_1, m_dp_tb_1, m_me_td_1, m_me_te_1, m_me_tf_1, m_it_tb_1]].
+
 %%%===================================================================
 %%% Splitting
 %%%===================================================================
@@ -45,10 +57,12 @@ object_count_cap_splits_test() ->
     ?assert(lists:all(fun(A) -> A#asdu.sequence end, Asdus)).
 
 octet_cap_splits_test() ->
-    %% M_ME_TF_1 SQ=1: 12-octet payload. (249 - 2 - 2 - 2 - 3) / 12 = 20 per ASDU.
+    %% M_ME_TF_1 (SQ=0 only): 3-octet IOA + 12-octet payload.
+    %% (249 - 2 - 2 - 2) / 15 = 16 per ASDU.
     Objs = [me_tf(N, 1.0) || N <- lists:seq(1, 45)],
     Asdus = pack(m_me_tf_1, spontaneous, Objs),
-    ?assertEqual([20, 20, 5], [length(A#asdu.objects) || A <- Asdus]),
+    ?assertEqual([16, 16, 13], [length(A#asdu.objects) || A <- Asdus]),
+    ?assert(lists:all(fun(A) -> not A#asdu.sequence end, Asdus)),
     ?assert(lists:all(fun(A) -> encoded_size(A) =< ?IEC60870_ASDU_MAX_OCTETS end, Asdus)).
 
 one_asdu_per_type_test() ->

@@ -497,7 +497,8 @@ from: the same `update/3` call site); a periodic background scan is the
 caller repeating an `update/3` with `cot => background` on its own schedule.
 On flush it batches objects of equal
 `{type, COA, COT}` into single ASDUs (≤ 249 octets; SQ=0, or SQ=1 sequence for
-contiguous IOAs — `iec60870_batch`), then hands them to each active connection
+contiguous IOAs of a type without time tag — the time-tagged types are SQ=0
+only — `iec60870_batch`), then hands them to each active connection
 subject to its `k` window and t1.
 
 Bulk form: `iec60870_server:update(Server, [{{Coa, Ioa}, Spec}, ...])`.
