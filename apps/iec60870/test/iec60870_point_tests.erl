@@ -66,6 +66,14 @@ is_timestamped_test() ->
     ?assert(iec60870_point:is_timestamped(m_me_td_1)),
     ?assertNot(iec60870_point:is_timestamped(m_me_na_1)).
 
+untimed_test() ->
+    ?assertEqual([m_sp_na_1, m_dp_na_1, m_me_na_1, m_me_nb_1, m_me_nc_1],
+                 [iec60870_point:untimed(T)
+                  || T <- [m_sp_tb_1, m_dp_tb_1, m_me_td_1, m_me_te_1, m_me_tf_1]]),
+    %% untimed types unchanged; counters keep the time tag (allowed in C_CI replies)
+    ?assertEqual(m_me_nc_1, iec60870_point:untimed(m_me_nc_1)),
+    ?assertEqual(m_it_tb_1, iec60870_point:untimed(m_it_tb_1)).
+
 interrogable_excludes_counters_and_commands_test() ->
     ?assert(iec60870_point:interrogable(m_sp_na_1)),
     ?assert(iec60870_point:interrogable(m_me_tf_1)),

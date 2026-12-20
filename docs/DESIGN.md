@@ -354,7 +354,10 @@ own freeze + dump, same as `interrogation/3`.
 1. recv `act` (COT 6) → validate COA / QOI
 2. send `act_con` (COT 7), P/N negative if invalid
 3. call `interrogation/3`, then stream the current values with COT
-   `interrogated_station` (20) or `interrogated_group_n` (21–36), batched into ASDUs
+   `interrogated_station` (20) or `interrogated_group_n` (21–36), batched into ASDUs.
+   A time-tagged point is sent as its untimed type (30→1, 31→3, 34→9, 35→11,
+   36→13; `iec60870_point:untimed/1`): IEC 60870-5-104 allows COT 20–36 only
+   for the types without time tag
 4. send `act_term` (COT 10)
 
 ### Commands (C_SC/C_DC/C_RC/C_SE_NA/NB/NC_1)
@@ -485,7 +488,9 @@ value or quality differs), builds a spontaneous ASDU (COT 3) and enqueues it
 into every redundancy group's buffer. `cot => background` (COT 2) instead
 sends unconditionally, bypassing the change gate — a background scan reports
 the current value on a schedule regardless of whether it moved, unlike a
-change-driven spontaneous update. The library has no cyclic scan timer of its
+change-driven spontaneous update. Like an interrogation reply it carries no
+time tag: a time-tagged point goes out as its untimed type (COT 2 is allowed
+only for the types without time tag). The library has no cyclic scan timer of its
 own (deliberately — the standard leaves the scan period to the station, and
 this library already has a natural place for the caller's own timer to drive
 from: the same `update/3` call site); a periodic background scan is the

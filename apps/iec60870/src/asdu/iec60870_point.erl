@@ -28,8 +28,8 @@ layer.
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
--export([spec_to_point/1, to_object/3, is_timestamped/1, interrogable/1,
-         is_counter/1]).
+-export([spec_to_point/1, to_object/3, is_timestamped/1, untimed/1,
+         interrogable/1, is_counter/1]).
 
 -export_type([point/0, group/0]).
 
@@ -120,6 +120,23 @@ is_timestamped(m_me_te_1) -> true;
 is_timestamped(m_me_tf_1) -> true;
 is_timestamped(m_it_tb_1) -> true;
 is_timestamped(_) -> false.
+
+-doc """
+The type a point of this type is sent as in an interrogation reply (COT
+20–36) or a background scan (COT 2): the variant without time tag. The
+IEC 60870-5-104 type / COT table (section 7.2.3) allows those causes only for
+the untimed monitor types, the CP56Time2a variants (30, 31, 34, 35, 36) only
+for spontaneous / requested and command-return causes. Every other type comes
+back unchanged — `m_it_tb_1` included, as counter interrogation (COT 37–41)
+allows it.
+""".
+-spec untimed(iec60870_asdu:type_name()) -> iec60870_asdu:type_name().
+untimed(m_sp_tb_1) -> m_sp_na_1;
+untimed(m_dp_tb_1) -> m_dp_na_1;
+untimed(m_me_td_1) -> m_me_na_1;
+untimed(m_me_te_1) -> m_me_nb_1;
+untimed(m_me_tf_1) -> m_me_nc_1;
+untimed(Type) -> Type.
 
 -doc """
 Whether a point of this type is returned by (general / group) interrogation.

@@ -347,7 +347,8 @@ library_dump(Coa, Group, #state{dm_mod = DmMod, dm_state = DmState,
           end,
     ByType = DmMod:fold(DmState, Coa, Group,
                         fun(Ioa, Point, Acc) ->
-                                Type = maps:get(type, Point),
+                                %% interrogation replies carry no time tag
+                                Type = iec60870_point:untimed(maps:get(type, Point)),
                                 Obj = iec60870_point:to_object(Type, Ioa, Point),
                                 maps:update_with(Type, fun(L) -> [Obj | L] end,
                                                  [Obj], Acc)
@@ -422,7 +423,8 @@ library_counter_dump(Coa, Group, #state{dm_mod = DmMod, dm_state = DmState,
           end,
     ByType = DmMod:fold_counters(DmState, Coa, Group,
                         fun(Ioa, Point, Acc) ->
-                                Type = maps:get(type, Point),
+                                %% interrogation replies carry no time tag
+                                Type = iec60870_point:untimed(maps:get(type, Point)),
                                 Obj = iec60870_point:to_object(Type, Ioa, Point),
                                 maps:update_with(Type, fun(L) -> [Obj | L] end,
                                                  [Obj], Acc)
@@ -776,12 +778,17 @@ apply_writes([{{Coa, Ioa}, Spec} | Rest], #state{dm_mod = DmMod} = State, Acc) -
 
 spontaneous_groups(Changed) ->
     ByKey = lists:foldl(
-              fun({Coa, Ioa, Type, Point, Cot}, Acc) ->
+              fun({Coa, Ioa, Type0, Point, Cot}, Acc) ->
+                      Type = wire_type(Type0, Cot),
                       Key = {Type, Coa, Cot},
                       Obj = iec60870_point:to_object(Type, Ioa, Point),
                       maps:update_with(Key, fun(L) -> [Obj | L] end, [Obj], Acc)
               end, #{}, Changed),
     maps:to_list(ByKey).
+
+%% A background scan (COT 2) carries no time tag, like an interrogation reply.
+wire_type(Type, background) -> iec60870_point:untimed(Type);
+wire_type(Type, _Cot) -> Type.
 
 %% Point removal: only the current-value store changes; nothing is sent
 %% (IEC 104 has no "point deleted" message), queued events stay as they are.

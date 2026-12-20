@@ -31,6 +31,7 @@
          read_command_unknown_coa/1, test_command_ok/1,
          test_command_unknown_coa/1, end_of_init_on_connect/1,
          end_of_init_disabled/1, background_scan_always_sent/1,
+         background_scan_untimed/1, interrogation_untimed/1,
          parameter_set_ok/1, parameter_set_rejected/1,
          parameter_set_no_callback/1, parameter_activate_ok/1]).
 -export([connection_events/1]).
@@ -50,6 +51,7 @@ suite() ->
 
 all() ->
     [station_interrogation, group_interrogation, interrogation_unknown_coa,
+     interrogation_untimed, background_scan_untimed,
      spontaneous_on_change, no_frame_when_unchanged, bulk_update_batches,
      buffered_until_active, callback_explicit_dump,
      direct_single_command, direct_command_rejected, select_before_operate,
@@ -92,6 +94,13 @@ server_config(group_interrogation, _TestPid) ->
     with_points([{{1, 10}, #{type => m_sp_na_1, value => true, group => 1}},
                  {{1, 11}, #{type => m_sp_na_1, value => true, group => 2}},
                  {{1, 12}, #{type => m_sp_na_1, value => true}}]);
+server_config(interrogation_untimed, _TestPid) ->
+    Ts = 1_725_000_000_000,
+    with_points([{{1, 30}, #{type => m_sp_tb_1, value => true, ts => Ts}},
+                 {{1, 31}, #{type => m_dp_tb_1, value => 2, ts => Ts}},
+                 {{1, 34}, #{type => m_me_td_1, value => 1000, ts => Ts}},
+                 {{1, 35}, #{type => m_me_te_1, value => 42, ts => Ts}},
+                 {{1, 36}, #{type => m_me_tf_1, value => 1.5, ts => Ts}}]);
 server_config(callback_explicit_dump, _TestPid) ->
     (base_config())#{callback => {?MODULE, #{}}};
 server_config(counter_interrogation_explicit, _TestPid) ->
@@ -173,6 +182,21 @@ group_interrogation(Config) ->
     {Dump, _Term} = recv_dump(S, []),
     ?assertEqual([{10, true}], dump_points(Dump)),
     ?assert(lists:all(fun(A) -> A#asdu.cot =:= {interrogated_group, 1} end, Dump)).
+
+%% IEC 60870-5-104 allows COT 20-36 only for the types without time tag: a
+%% time-tagged point answers interrogation as its untimed type.
+interrogation_untimed(Config) ->
+    S = active(Config),
+    send_i(S, 0, 0, c_ic(1, 20)),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, recv_asdu(S)),
+    {Dump, _Term} = recv_dump(S, []),
+    ?assertEqual([{30, m_sp_na_1}, {31, m_dp_na_1}, {34, m_me_na_1},
+                  {35, m_me_nb_1}, {36, m_me_nc_1}],
+                 lists:sort([{O#object.ioa, A#asdu.type}
+                             || A <- Dump, O <- A#asdu.objects])),
+    ?assert(lists:all(fun(#asdu{objects = Objs}) ->
+                              lists:all(fun(O) -> O#object.timestamp =:= undefined end, Objs)
+                      end, Dump)).
 
 interrogation_unknown_coa(Config) ->
     S = active(Config),
@@ -581,6 +605,23 @@ background_scan_always_sent(Config) ->
     ok = iec60870_server:update(Server, {1, 100},
            #{type => m_sp_na_1, value => true, cot => background}),
     ?assertMatch(#asdu{cot = background}, recv_asdu(S)).
+
+%% COT 2 is allowed only for the types without time tag; a spontaneous update
+%% of the same point keeps its time tag.
+background_scan_untimed(Config) ->
+    Server = ?config(server, Config),
+    S = active(Config),
+    Ts = 1_725_000_000_000,
+    ok = iec60870_server:update(Server, {1, 100},
+           #{type => m_me_tf_1, value => 2.5, ts => Ts, cot => background}),
+    ?assertMatch(#asdu{type = m_me_nc_1, cot = background,
+                       objects = [#object{ioa = 100, value = 2.5, timestamp = undefined}]},
+                 recv_asdu(S)),
+    ok = iec60870_server:update(Server, {1, 100},
+           #{type => m_me_tf_1, value => 3.5, ts => Ts}),
+    #asdu{type = m_me_tf_1, cot = spontaneous, objects = [#object{timestamp = T}]} =
+        recv_asdu(S),
+    ?assertNotEqual(undefined, T).
 
 %%%===================================================================
 %%% Parameter of measured value / activation (P_ME_*/P_AC)
