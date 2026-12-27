@@ -506,6 +506,10 @@ async form:
   `not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`,
   the decoded QPA) → `act_con` / `act_term` the same way.
 
+**Known deviation:** IEC 60870-5-101, 7.3.5 does not list COT 10 for types
+110-113, so the `act_term` should not be sent. A deactivation of P_AC_NA_1 (COT
+8), which the clause allows, is not answered.
+
 Neither type is stored in the data model — a parameter write's only effect is
 whatever the callback does with it (e.g. adjusting its own threshold logic);
 the value shown by a later read command / general interrogation of that IOA
@@ -868,7 +872,8 @@ is known. The control process goes on meanwhile and keeps the timeout
   encoded would crash the connection, and a mistake in a command must not be
   corrected silently. A number too large for a short float is refused, as the
   encoder would make it infinity; so are NaN and infinity themselves, and the
-  codes 0 and 3 of a double or step command.
+  codes 0 and 3 of a double or step command, "not permitted" by IEC
+  60870-5-101, 7.2.6.16 and 7.2.6.17.
 - **Modes of a command:** `execute`, `select`, `cancel` (deactivation of a
   select) and `select_and_execute`. The plan had only `select`; it could be read
   as "the whole sequence" as well as "only the select", and the wrong guess
@@ -880,9 +885,12 @@ is known. The control process goes on meanwhile and keeps the timeout
 - **What completes it:** commands and counter interrogation end with `act_term`,
   or with `act_con` if `until => confirmed`, for stations that send no
   termination. Clock synchronisation, test, parameters and selects end with
-  `act_con`, a read with the point. That parameters have no termination is from
-  memory of IEC 60870-5-101, not checked; our own server sends one (section 7),
-  which the client ignores.
+  `act_con`, a read with the point. Parameters have no termination: IEC
+  60870-5-101, 7.3.5 lists for types 110-112 COT 6 in control direction and 7,
+  20-36 and 44-47 in monitor direction, for type 113 also 8 and 9, but not 10.
+  Our own server sends one nevertheless (section 7), which the client ignores.
+- **Not supported:** parameters that a station reports in an interrogation (COT
+  20-36, same clause). The client ignores them.
 - **One request per type, common address and object address**; a second one is
   refused with `busy`. It does not wait, unlike an interrogation: a command must
   not run at a time its sender did not expect. For the same reason one that sat

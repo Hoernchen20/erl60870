@@ -194,6 +194,8 @@ steps(clock_sync, Spec, #{now := Now}) ->
 steps(test, _Spec, #{now := Now, tsc := Tsc}) ->
     {confirmed, [{act, c_ts_ta_1,
                   iec60870_asdu:test_command(Tsc, iec60870_cp56:from_timestamp(Now))}]};
+%% Parameters are confirmed but have no termination: 7.3.5 of IEC 60870-5-101 does
+%% not list COT 10 for them. Only P_AC_NA_1 can be deactivated.
 steps(set_parameter, #{type := Type, ioa := Ioa, value := Value, kind := Kind} = Spec, _Env) ->
     ok = check(type, Spec, fun(V) -> lists:member(V, [p_me_na_1, p_me_nb_1, p_me_nc_1]) end),
     ok = check(value, Spec, fun is_number/1),
@@ -213,8 +215,8 @@ steps(activate_parameter, #{ioa := Ioa, qualifier := Qpa} = Spec, _Env) ->
           end,
     {confirmed, [{Cot, p_ac_na_1, iec60870_asdu:parameter_activation(Ioa, Qpa)}]}.
 
-%% 0 and 3 are the codes "not permitted" of a double and a regulating step
-%% command (qualifiers DCO and RCO in IEC 60870-5-101; from memory, not looked up).
+%% 0 and 3 are "not permitted" in a double command (IEC 60870-5-101, 7.2.6.16)
+%% and in a regulating step command (7.2.6.17).
 is_command_value(c_sc_na_1, V) -> is_boolean(V);
 is_command_value(Type, V) when Type =:= c_dc_na_1; Type =:= c_rc_na_1 -> V =:= 1 orelse V =:= 2;
 %% also keeps out NaN and infinity
