@@ -124,7 +124,7 @@ Configured per connection via `iec60870_104_conn:params()`
 
 | Parameter | Standard range | Default | This library |
 |---|---|---:|---|
-| t0 — connection establishment | 1–255 s | — | not applicable yet: no client to establish connections (roadmap) |
+| t0 — connection establishment | 1–255 s | 30 s | enforced by a controlling connection; unused by the server |
 | t1 — sent I/U-frame confirmation | 1–255 s | 15 s | enforced; closes the connection on expiry |
 | t2 — acknowledge received I-frames | 1–255 s, t2 < t1 | 10 s | enforced (`t2 < t1` validated) |
 | t3 — idle-line test | 1–172800 s | 20 s | enforced; sends `TESTFR_ACT` |

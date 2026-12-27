@@ -3,9 +3,10 @@
 %%% sees it: one server address, and one redundancy group on the server
 %%% holding two client addresses (127.0.0.1 and 127.0.0.2).
 %%%
-%%% The client does not exist yet. For now the cases play it with raw frames,
-%%% which checks the harness and pins down the switchover behaviour of
-%%% lib60870 that the client has to cope with.
+%%% The client does not exist yet. The first group of cases plays it with raw
+%%% frames, which checks the harness and pins down the switchover behaviour of
+%%% lib60870 that the client has to cope with. The `conn_*' cases use
+%%% `iec60870_104_conn' in the controlling role.
 %%%
 %%% Skipped, like `iec60870_interop_SUITE', if lib60870 cannot be built.
 -module(iec60870_client_interop_SUITE).
@@ -17,7 +18,9 @@
          init_per_testcase/2, end_per_testcase/2]).
 -export([interrogate/1, single_command/1, peer_outside_group_refused/1,
          standby_gets_no_events/1, abrupt_switchover_closes_old/1,
-         orderly_switchover_keeps_old/1, unacked_event_replayed/1]).
+         orderly_switchover_keeps_old/1, unacked_event_replayed/1,
+         conn_interrogate/1, conn_restart_keeps_sequence/1,
+         conn_orderly_switchover/1, conn_outside_group_closed/1]).
 
 -define(IP1, {127, 0, 0, 1}).
 -define(IP2, {127, 0, 0, 2}).
@@ -29,7 +32,9 @@ suite() ->
 all() ->
     [interrogate, single_command, peer_outside_group_refused,
      standby_gets_no_events, abrupt_switchover_closes_old,
-     orderly_switchover_keeps_old, unacked_event_replayed].
+     orderly_switchover_keeps_old, unacked_event_replayed,
+     conn_interrogate, conn_restart_keeps_sequence, conn_orderly_switchover,
+     conn_outside_group_closed].
 
 init_per_suite(Config) ->
     case iec60870_interop_lib:build_driver("slave_driver", ?config(priv_dir, Config)) of
@@ -124,9 +129,96 @@ unacked_event_replayed(Config) ->
     #asdu{objects = [#object{ioa = 101}]} = recv_asdu(B, 0),
     #asdu{objects = [#object{ioa = 102}]} = recv_asdu(B, 1).
 
+conn_interrogate(Config) ->
+    Slave = start_slave(Config),
+    C = open_conn(Slave, ?IP2),
+    ok = start_conn(C),
+    _ = iec60870_interop_slave:expect(Slave, "EVENT activated 127.0.0.2"),
+    ok = conn_interrogation(C, 1).
+
+%% Stop and start again on one connection: both ends must go on counting.
+conn_restart_keeps_sequence(Config) ->
+    Slave = start_slave(Config),
+    C = open_conn(Slave, ?IP1),
+    ok = start_conn(C),
+    ok = conn_interrogation(C, 1),
+    ok = stop_conn(C),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    ok = start_conn(C),
+    #asdu{objects = [#object{ioa = 101}]} = conn_asdu(C),
+    ok = conn_interrogation(C, 2).
+
+%% The first event is still unacknowledged when STOPDT is due (w and t2 are far
+%% away). It must be acknowledged then, so the other link gets only the second.
+conn_orderly_switchover(Config) ->
+    Slave = start_slave(Config),
+    A = open_conn(Slave, ?IP1),
+    B = open_conn(Slave, ?IP2),
+    ok = start_conn(A),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    #asdu{objects = [#object{ioa = 101}]} = conn_asdu(A),
+    ok = stop_conn(A),
+    ok = iec60870_interop_slave:spontaneous(Slave, 102, true),
+    ok = start_conn(B),
+    #asdu{objects = [#object{ioa = 102}]} = conn_asdu(B),
+    #{state := connected} = iec60870_104_conn:info(A).
+
+conn_outside_group_closed(Config) ->
+    Slave = start_slave(Config),
+    {ok, C} = start_conn_process(Slave, ?IP3),
+    receive
+        {iec60870, C, {closed, _}} -> ok
+    after 5000 -> ct:fail(not_closed)
+    end.
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
+
+start_conn_process(Slave, LocalIp) ->
+    iec60870_104_conn:start_link(
+      #{owner => self(), host => {127, 0, 0, 1},
+        port => iec60870_interop_slave:port(Slave), local_ip => LocalIp}).
+
+open_conn(Slave, LocalIp) ->
+    {ok, C} = start_conn_process(Slave, LocalIp),
+    {connected, _} = conn_msg(C),
+    C.
+
+start_conn(C) ->
+    ok = iec60870_104_conn:startdt(C),
+    activated = conn_msg(C),
+    ok.
+
+stop_conn(C) ->
+    ok = iec60870_104_conn:stopdt(C),
+    deactivated = conn_msg(C),
+    ok.
+
+conn_interrogation(C, Tag) ->
+    ok = iec60870_104_conn:send_asdu(
+           C, #asdu{type = c_ic_na_1, cot = act, coa = 1,
+                    objects = [#object{ioa = 0, value = 20}]}, Tag),
+    #asdu{type = c_ic_na_1, cot = act_con, negative = false} = conn_asdu(C),
+    #asdu{type = m_sp_na_1, cot = interrogated_station} = conn_asdu(C),
+    #asdu{type = m_me_nc_1, cot = interrogated_station} = conn_asdu(C),
+    #asdu{type = c_ic_na_1, cot = act_term} = conn_asdu(C),
+    receive
+        {iec60870, C, {released, Tag}} -> ok
+    after 5000 -> ct:fail(not_released)
+    end.
+
+conn_asdu(C) ->
+    {asdu, Asdu} = conn_msg(C),
+    Asdu.
+
+%% The next message of the connection; `released' is awaited separately.
+conn_msg(C) ->
+    receive
+        {iec60870, C, Payload} when element(1, Payload) =/= released -> Payload;
+        {iec60870, C, Payload} when is_atom(Payload) -> Payload
+    after 5000 -> ct:fail(no_message)
+    end.
 
 start_slave(Config) ->
     iec60870_interop_slave:start(?config(driver, Config), [["127.0.0.1", "127.0.0.2"]]).
