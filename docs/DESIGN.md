@@ -130,12 +130,37 @@ U-format  CF1 = 0x03+   STARTDT / STOPDT / TESTFR, act or con                 (n
 
 | State | Meaning | I-frames | On entry |
 |---|---|---|---|
+| `connecting` | controlling role only: connection being opened | — | start t0 |
 | `connected` | socket up, STARTDT not received (STOPDT state) | not sent; incoming rejected | start t3 |
 | `active` | STARTDT_ACT received, STARTDT_CON sent — data transfer running | sent & processed | drain outbox |
 
 Driven by U-frames (STARTDT/STOPDT/TESTFR act/con), I-frames, S-frames, and the
 timers below. `STOPDT_ACT` → finish outstanding I-frames, send `STOPDT_CON`,
 return to `connected`.
+
+### Controlling role
+
+The table describes the controlled role (`start_link/3`, called by ranch).
+`start_link/1` runs the same state machine as a client. The differences:
+
+- A helper process opens the connection, so the `gen_statem` keeps answering
+  `info/1` and `stop/1` meanwhile. t0 kills the helper. `local_ip` sets the
+  source address.
+- The owner calls `startdt/1` and `stopdt/1`. The state changes when the
+  confirmation arrives, and t1 supervises it. While one is outstanding, further
+  calls are postponed, so they take effect in order.
+- Before STOPDT_ACT every received I-frame is acknowledged, and those still
+  arriving until STOPDT_CON are acknowledged at once instead of after t2: the
+  server withholds the confirmation until then. lib60870's client does the same.
+- An S-frame is still evaluated in `connected`, for a command acknowledged only
+  after STOPDT_CON.
+- STARTDT_ACT / STOPDT_ACT from the peer, and confirmations nobody asked for,
+  are ignored. (Not checked against the text of the standard. lib60870's client
+  answers a STARTDT_ACT and becomes active, which would bypass the owner.)
+- Nothing is kept for a later activation: an ASDU that cannot be sent in the
+  current one comes back as `{not_sent, Tag}`. Only the `k` window makes it
+  wait, and when the outbox is full the new ASDU is refused, not the oldest
+  dropped.
 
 **`active_standby` is not a connection state.** A redundancy group with more
 than one `active` member simply stops feeding the non-chosen ones its event
@@ -150,7 +175,7 @@ than a wire-level park and closer to how a hot-standby master actually behaves.
 | t0 | 30 s | connection not established | abort connect (client side) |
 | t1 | 15 s | sent I / U(TESTFR/STARTDT/STOPDT) not acknowledged | close connection |
 | t2 | 10 s | I-frames received, no S-frame sent yet (t2 < t1) | send S-frame ack |
-| t3 | 20 s | nothing received while idle | send TESTFR_ACT |
+| t3 | 20 s | nothing received while idle | send TESTFR_ACT, unless one is still unanswered |
 
 ### Flow control
 
@@ -175,9 +200,10 @@ waits in a bounded `outbox`) and receives, as `{iec60870, ConnPid, Payload}`:
 | `activated` / `deactivated` | entered / left `active` (STARTDT / STOPDT done) |
 | `{asdu, #asdu{}}` | a decoded incoming ASDU |
 | `{released, Tag}` | the peer acknowledged the I-frame carrying a `send_asdu/3` tagged ASDU (highest tag; monotonic) |
+| `{not_sent, Tag}` | controlling role: this ASDU never left |
 | `{decode_error, Reason}` | an I-frame whose ASDU payload would not parse (connection kept) |
 | `{outbox_overflow, N}` | `send_asdu` dropped the oldest queued ASDU |
-| `{closed, Reason}` | connection gone: `t1_timeout`, `peer_closed`, `{socket_error, _}`, `{protocol_error, _}` |
+| `{closed, Reason}` | connection gone: `t0_timeout`, `{connect_failed, _}`, `t1_timeout`, `peer_closed`, `{socket_error, _}`, `{protocol_error, _}` |
 
 `send_asdu/3` carries an opaque tag (the redundancy group passes its buffer
 index); `send_asdu/2` is `/3` with `undefined` and is never echoed. Direct
@@ -745,8 +771,8 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Only the test harness (step 1) exists; the rest of this section is the agreed
-plan, not a description of code.
+Steps 1 and 2 exist; the rest of this section is the agreed plan, not a
+description of code.
 
 ### Topology
 
@@ -765,8 +791,8 @@ iec60870_client_sup            per client, rest_for_one
 └── iec60870_client_ctl        gen_server: callback module, commands, interrogation
 ```
 
-`iec60870_104_conn` gains a controlling role (connect with t0, send
-STARTDT / STOPDT under t1) rather than a second module: sequence numbers, the
+`iec60870_104_conn` has a controlling role (connect with t0, send
+STARTDT / STOPDT under t1, see section 4) rather than a second module: sequence numbers, the
 k / w window and t1-t3 are the same on both sides.
 
 ### Rules
@@ -797,7 +823,9 @@ k / w window and t1-t3 are the same on both sides.
    `iec60870_test_proxy` (cuts or silently freezes a link).
    `iec60870_client_interop_SUITE` plays the client with raw frames until
    there is one.
-2. Controlling role in `iec60870_104_conn`.
+2. **Controlling role in `iec60870_104_conn` (done):**
+   `iec60870_104_conn_client_SUITE` plays the server with raw frames; the
+   `conn_*` cases of `iec60870_client_interop_SUITE` run against lib60870.
 3. Pure logic: `#object{}` -> point map, command matching, endpoint choice.
 4. Client with one endpoint: supervision, API, callbacks, reconnect,
    interrogation.
