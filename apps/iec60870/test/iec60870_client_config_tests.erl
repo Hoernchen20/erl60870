@@ -1,0 +1,90 @@
+%%% Unit tests for the client configuration (docs/DESIGN.md section 14).
+-module(iec60870_client_config_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+minimal() ->
+    #{endpoints => [#{host => {10, 0, 0, 5}}],
+      common_addresses => [1],
+      callback => {some_module, []}}.
+
+defaults_test() ->
+    ?assertEqual({ok, #{endpoint => #{host => {10, 0, 0, 5}, port => 2404},
+                        transport_opts => [],
+                        params => #{},
+                        common_addresses => [1],
+                        on_activated => [interrogation],
+                        interrogation_timeout => 30000,
+                        reconnect => #{min => 1000, max => 30000},
+                        callback => {some_module, []}}},
+                 iec60870_client_config:new(minimal())).
+
+everything_test() ->
+    Config = (minimal())#{name => rtu7,
+                          endpoints => [#{host => "rtu7.example", port => 2405,
+                                          local_ip => {10, 0, 0, 1}}],
+                          transport => {tcp, [{buffer, 4096}]},
+                          params => #{k => 6, w => 4, orig_addr => 3},
+                          on_activated => [],
+                          interrogation_timeout => 5000,
+                          reconnect => #{max => 5000}},
+    ?assertMatch({ok, #{endpoint := #{host := "rtu7.example", port := 2405,
+                                      local_ip := {10, 0, 0, 1}},
+                        transport_opts := [{buffer, 4096}],
+                        params := #{k := 6, w := 4, orig_addr := 3},
+                        on_activated := [],
+                        interrogation_timeout := 5000,
+                        reconnect := #{min := 1000, max := 5000}}},
+                 iec60870_client_config:new(Config)).
+
+required_test_() ->
+    [?_assertEqual({error, {missing, Key}},
+                   iec60870_client_config:new(maps:remove(Key, minimal())))
+     || Key <- [endpoints, common_addresses, callback]].
+
+rejected_test_() ->
+    [{lists:flatten(io_lib:format("~p", [{Key, Value}])),
+      ?_assertEqual({error, {bad_value, Key, Value}},
+                    iec60870_client_config:new((minimal())#{Key => Value}))}
+     || {Key, Value} <-
+            [{endpoints, []},
+             %% several endpoints are step 6
+             {endpoints, [#{host => {10, 0, 0, 5}}, #{host => {10, 0, 0, 6}}]},
+             {endpoints, [#{port => 2404}]},
+             {endpoints, [#{host => {10, 0, 0}}]},
+             {endpoints, [#{host => ""}]},
+             {endpoints, [#{host => {10, 0, 0, 5}, port => 0}]},
+             {endpoints, [#{host => {10, 0, 0, 5}, local_ip => "x"}]},
+             {endpoints, [#{host => {10, 0, 0, 5}, prot => 2404}]},
+             %% TLS is step 7: must not silently become plain TCP
+             {transport, {tls, []}},
+             {common_addresses, []},
+             {common_addresses, [1, 1]},
+             {common_addresses, [70000]},
+             {common_addresses, [65535]},
+             {on_activated, [clock_sync]},
+             {interrogation_timeout, 0},
+             {reconnect, #{min => 2000, max => 1000}},
+             {reconnect, #{min => 0}},
+             {reconnect, #{mix => 1}},
+             {callback, some_module},
+             {params, #{k => 0}},
+             {params, #{t2 => 15000}},
+             {params, #{coa_size => 3}},
+             {params, #{orig_addr => 256}},
+             {params, #{t4 => 1}}]].
+
+%% With one octet, 255 is the global address; anything above does not fit.
+one_octet_address_test_() ->
+    New = fun(Coa) -> iec60870_client_config:new(
+                        (minimal())#{common_addresses => [Coa],
+                                     params => #{coa_size => 1}}) end,
+    [?_assertMatch({ok, _}, New(254)),
+     ?_assertEqual({error, {bad_value, common_addresses, [255]}}, New(255)),
+     ?_assertEqual({error, {bad_value, common_addresses, [256]}}, New(256)),
+     ?_assertMatch({ok, _}, iec60870_client_config:new(
+                              (minimal())#{common_addresses => [255]}))].
+
+unknown_key_test() ->
+    ?assertEqual({error, {unknown_key, common_adresses}},
+                 iec60870_client_config:new((minimal())#{common_adresses => [1]})).

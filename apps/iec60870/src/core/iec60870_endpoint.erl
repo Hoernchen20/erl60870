@@ -1,11 +1,11 @@
 -module(iec60870_endpoint).
 -moduledoc """
-Which connection of a client's redundancy group to start (`docs/DESIGN.md`
-section 14). Pure; connecting, supervising and the STARTDT itself are the
-caller's job.
+Which connection of a client's redundancy group to start, and how long to wait
+before opening one again (`docs/DESIGN.md` section 14). Pure; connecting,
+supervising and the STARTDT itself are the caller's job.
 """.
 
--export([choose/3]).
+-export([choose/3, backoff/3]).
 
 -doc """
 Choose the endpoint to send STARTDT on when none is started.
@@ -29,3 +29,21 @@ choose(Order, Healthy, Last) ->
         [Endpoint | _] -> {ok, Endpoint};
         [] -> none
     end.
+
+-doc """
+How long to wait before reconnecting, in milliseconds: `{Wait, NextDelay}`.
+`Delay` is `min` at first and the `NextDelay` of the previous call after that,
+so the wait doubles up to `max`.
+
+`ActiveMs` is how long data transfer had been started on the lost connection, 0
+if it never was. Only a connection that lasted at least `max` resets the delay:
+a station that closes each connection soon after STARTDT, for example because
+another controlling station takes over, must not be hammered.
+""".
+-spec backoff(Delay, ActiveMs :: non_neg_integer(), Limits) -> {Delay, Delay} when
+      Delay :: pos_integer(),
+      Limits :: #{min := pos_integer(), max := pos_integer()}.
+backoff(_Delay, ActiveMs, #{min := Min, max := Max}) when ActiveMs >= Max ->
+    {Min, min(2 * Min, Max)};
+backoff(Delay, _ActiveMs, #{max := Max}) ->
+    {Delay, min(2 * Delay, Max)}.

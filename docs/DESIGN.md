@@ -49,7 +49,13 @@ apps/iec60870/
       iec60870_server_sup.erl
       iec60870_server_ctl.erl    gen_server: config, callback state, command router
       iec60870_command.erl       command decode/match/mirror, reply matching (pure)
-      iec60870_endpoint.erl      client: which connection to start (pure)
+      iec60870_client.erl        user-facing client API + behaviour definition
+      iec60870_client_config.erl client: checks the configuration (pure)
+      iec60870_client_sup.erl
+      iec60870_client_conn_sup.erl
+      iec60870_client_group.erl  gen_statem: opens the connection, STARTDT, reconnects
+      iec60870_client_ctl.erl    gen_server: callback state, interrogation
+      iec60870_endpoint.erl      client: which connection to start, backoff (pure)
       iec60870_rgroup_sup.erl
       iec60870_rgroup.erl        gen_statem: active-conn arbitration + event buffer
       iec60870_registry.erl      gen_server: instance name -> pid (also {via,_,_});
@@ -789,7 +795,8 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 to 3 exist; the rest of this section is the agreed plan, not a
+Steps 1 to 4 exist: a client with one endpoint over plain TCP. What is said
+about several endpoints, commands and nodes is the agreed plan, not a
 description of code.
 
 ### Topology
@@ -812,6 +819,41 @@ iec60870_client_sup            per client, rest_for_one
 `iec60870_104_conn` has a controlling role (connect with t0, send
 STARTDT / STOPDT under t1, see section 4) rather than a second module: sequence numbers, the
 k / w window and t1-t3 are the same on both sides.
+
+The three children find each other through `iec60870_registry`
+(`{client_conn_sup | client_group | client_ctl, Name}`), like those of a server.
+A library-managed client has the child id `{iec60870_client, Name}`, so a client
+and a server may share a name.
+
+- The group opens nothing until the control process has called `attach/1`, so
+  no data arrives that nobody handles.
+- `ctl` dies alone: the connection stays. The new one attaches, is told
+  `connected` and `activated` again, and so interrogates again. Events that the
+  old one had not processed are lost.
+- The group dies: the next one closes the old connection before it opens
+  its own.
+- A callback that keeps crashing ends only this client (`transient` child,
+  exit reason `shutdown`), not the other instances.
+
+### Behaviour with one endpoint
+
+- The configuration is checked before anything starts; unknown keys are
+  refused. A mistake would otherwise look like an unreachable station.
+- Reconnect: the wait doubles from `reconnect.min` to `max`. It starts over only
+  after data transfer has lasted at least `max`; a station that closes each
+  connection soon after STARTDT is not hammered.
+- One interrogation runs per common address, the next for that address waits.
+  Different addresses run side by side, so one that does not answer holds up
+  nobody else.
+- `interrogation_timeout` is the time without a confirmation or data of this
+  interrogation, not its total length. The connection stays open after it.
+- An `act_term` before the `act_con` belongs to an earlier interrogation and is
+  ignored.
+- `end_of_init` is reported, not acted on: many stations (ours too) send it on
+  every STARTDT, which already leads to an interrogation.
+- The global common address is refused, since `iec60870_command:reply/2` cannot
+  match the answers.
+- ASDUs with the test bit are passed on with `test => true`.
 
 ### Rules
 
@@ -844,8 +886,7 @@ k / w window and t1-t3 are the same on both sides.
 2. **Controlling role in `iec60870_104_conn` (done):**
    `iec60870_104_conn_client_SUITE` plays the server with raw frames; the
    `conn_*` cases of `iec60870_client_interop_SUITE` run against lib60870.
-3. **Pure logic (done):** what the client processes will call; nothing uses it
-   yet.
+3. **Pure logic (done):** what the client processes call.
    - `iec60870_point:from_object/2`: `#object{}` -> point map. An impossible
      time tag (a clock never set often sends zeroes) gives `ts => undefined`
      with `invalid` in `ts_flags`, not a crash.
@@ -856,9 +897,11 @@ k / w window and t1-t3 are the same on both sides.
      matched yet.
    - `iec60870_endpoint:choose/3`: the next healthy endpoint after the last one
      tried, so a station that accepts connections but never confirms STARTDT
-     does not block failover.
-4. Client with one endpoint: supervision, API, callbacks, reconnect,
-   interrogation.
+     does not block failover. Used from step 6 on.
+4. **Client with one endpoint (done):** supervision, API, callbacks, reconnect,
+   interrogation. `iec60870_client_SUITE` runs it against our own server and a
+   raw station, the `client_*` cases of `iec60870_client_interop_SUITE` against
+   lib60870.
 5. Commands and system functions.
 6. Several endpoints on one node: failover and planned switch.
 7. TLS client defaults.

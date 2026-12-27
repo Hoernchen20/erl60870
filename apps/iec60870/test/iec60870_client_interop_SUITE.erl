@@ -3,10 +3,10 @@
 %%% sees it: one server address, and one redundancy group on the server
 %%% holding two client addresses (127.0.0.1 and 127.0.0.2).
 %%%
-%%% The client does not exist yet. The first group of cases plays it with raw
-%%% frames, which checks the harness and pins down the switchover behaviour of
-%%% lib60870 that the client has to cope with. The `conn_*' cases use
-%%% `iec60870_104_conn' in the controlling role.
+%%% The first group of cases plays the client with raw frames, which checks the
+%%% harness and pins down the switchover behaviour of lib60870 that the client
+%%% has to cope with. The `conn_*' cases use `iec60870_104_conn' in the
+%%% controlling role, the `client_*' cases the whole `iec60870_client'.
 %%%
 %%% Skipped, like `iec60870_interop_SUITE', if lib60870 cannot be built.
 -module(iec60870_client_interop_SUITE).
@@ -21,6 +21,7 @@
          orderly_switchover_keeps_old/1, unacked_event_replayed/1,
          conn_interrogate/1, conn_restart_keeps_sequence/1,
          conn_orderly_switchover/1, conn_outside_group_closed/1]).
+-export([client_interrogates/1, client_reconnects/1, client_rejected_station/1]).
 
 -define(IP1, {127, 0, 0, 1}).
 -define(IP2, {127, 0, 0, 2}).
@@ -34,9 +35,11 @@ all() ->
      standby_gets_no_events, abrupt_switchover_closes_old,
      orderly_switchover_keeps_old, unacked_event_replayed,
      conn_interrogate, conn_restart_keeps_sequence, conn_orderly_switchover,
-     conn_outside_group_closed].
+     conn_outside_group_closed,
+     client_interrogates, client_reconnects, client_rejected_station].
 
 init_per_suite(Config) ->
+    {ok, _} = application:ensure_all_started(iec60870),
     case iec60870_interop_lib:build_driver("slave_driver", ?config(priv_dir, Config)) of
         {ok, Driver} -> [{driver, Driver} | Config];
         {error, Reason} -> {skip, Reason}
@@ -48,9 +51,9 @@ end_per_suite(_Config) ->
 init_per_testcase(_TC, Config) ->
     Config.
 
-%% The port is owned by the test case process and closes with it.
-end_per_testcase(_TC, _Config) ->
-    ok.
+%% The slave's port is owned by the test case process and closes with it.
+end_per_testcase(TC, _Config) ->
+    iec60870:stop_client(TC).
 
 %%%===================================================================
 %%% Cases
@@ -171,9 +174,58 @@ conn_outside_group_closed(Config) ->
     after 5000 -> ct:fail(not_closed)
     end.
 
+client_interrogates(Config) ->
+    Slave = start_slave(Config),
+    ok = start_client(?FUNCTION_NAME, iec60870_interop_slave:port(Slave)),
+    ok = iec60870_client_test_cb:activated(),
+    [{{1, 100}, true}, {{1, 200}, 3.5}] = iec60870_client_test_cb:interrogated(1),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    {points, [{{1, 101}, #{type := m_sp_na_1, value := true}}], #{cot := spontaneous}} =
+        iec60870_client_test_cb:next().
+
+%% The event is queued while there is no connection, and comes after it is back.
+client_reconnects(Config) ->
+    Slave = start_slave(Config),
+    {ok, Proxy} = iec60870_test_proxy:start_link(
+                    #{port => iec60870_interop_slave:port(Slave)}),
+    ok = start_client(?FUNCTION_NAME, iec60870_test_proxy:port(Proxy)),
+    ok = iec60870_client_test_cb:activated(),
+    _ = iec60870_client_test_cb:interrogated(1),
+    ok = iec60870_test_proxy:down(Proxy),
+    {down, peer_closed} = iec60870_client_test_cb:next(),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    ok = iec60870_test_proxy:up(Proxy),
+    Calls = client_calls_until({interrogation, 1, 20, ok}),
+    true = lists:member(activated, Calls),
+    [_] = [event || {points, [{{1, 101}, _}], #{cot := spontaneous}} <- Calls].
+
+client_rejected_station(Config) ->
+    Slave = start_slave(Config),
+    ok = start_client(?FUNCTION_NAME, iec60870_interop_slave:port(Slave)),
+    ok = iec60870_client_test_cb:activated(),
+    _ = iec60870_client_test_cb:interrogated(1),
+    ok = iec60870_client:interrogate(?FUNCTION_NAME, 2),
+    {interrogation, 2, 20, {error, {rejected, act_con}}} = iec60870_client_test_cb:next().
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
+
+start_client(Name, Port) ->
+    {ok, _} = iec60870:start_client(
+                Name, #{endpoints => [#{host => {127, 0, 0, 1}, port => Port,
+                                        local_ip => ?IP1}],
+                        common_addresses => [1],
+                        reconnect => #{min => 50, max => 200},
+                        callback => {iec60870_client_test_cb, self()}}),
+    init = iec60870_client_test_cb:next(),
+    ok.
+
+client_calls_until(Last) ->
+    case iec60870_client_test_cb:next() of
+        Last -> [];
+        Call -> [Call | client_calls_until(Last)]
+    end.
 
 start_conn_process(Slave, LocalIp) ->
     iec60870_104_conn:start_link(
