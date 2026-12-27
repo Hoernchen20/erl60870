@@ -33,7 +33,9 @@
          end_of_init_disabled/1, background_scan_always_sent/1,
          background_scan_untimed/1, interrogation_untimed/1,
          parameter_set_ok/1, parameter_set_rejected/1,
-         parameter_set_no_callback/1, parameter_activate_ok/1]).
+         parameter_set_no_callback/1, parameter_activate_ok/1,
+         setpoint_non_finite/1, select_non_finite/1, parameter_non_finite/1,
+         spontaneous_nan/1]).
 -export([connection_events/1]).
 
 %% used as the callback module by callback_explicit_dump/1, the command /
@@ -66,6 +68,8 @@ all() ->
      end_of_init_on_connect, end_of_init_disabled, background_scan_always_sent,
      parameter_set_ok, parameter_set_rejected, parameter_set_no_callback,
      parameter_activate_ok,
+     setpoint_non_finite, select_non_finite, parameter_non_finite,
+     spontaneous_nan,
      remove_point, remove_unknown_point, remove_is_ordered_with_updates,
      remove_without_delete_callback, connection_events].
 
@@ -121,6 +125,9 @@ server_config(TC, TestPid) when TC =:= direct_single_command;
                                 TC =:= parameter_set_ok;
                                 TC =:= parameter_set_rejected;
                                 TC =:= parameter_activate_ok;
+                                TC =:= setpoint_non_finite;
+                                TC =:= select_non_finite;
+                                TC =:= parameter_non_finite;
                                 TC =:= connection_events ->
     with_callback(TestPid);
 server_config(TC, _TestPid) when TC =:= counter_interrogation_station;
@@ -662,6 +669,68 @@ parameter_activate_ok(Config) ->
     ?assertMatch(#asdu{type = p_ac_na_1, cot = act_con, negative = false},
                  recv_asdu(S)),
     ?assertMatch(#asdu{type = p_ac_na_1, cot = act_term, negative = false},
+                 recv_asdu(S)).
+
+%%%===================================================================
+%%% NaN and infinity in a short float
+%%%===================================================================
+
+%% Rejected without a callback; the next command is the first one it sees.
+setpoint_non_finite(Config) ->
+    S = active(Config),
+    lists:foreach(
+      fun({NS, Value}) ->
+              send_i(S, NS, 0, cmd_asdu(c_se_nc_1, 1,
+                                        iec60870_asdu:setpoint_short(100, Value))),
+              ?assertMatch(#asdu{type = c_se_nc_1, cot = act_con, negative = true,
+                                 objects = [#object{ioa = 100, value = Value}]},
+                           recv_asdu(S))
+      end, [{0, nan}, {1, infinity}, {2, neg_infinity}]),
+    send_i(S, 3, 0, cmd_asdu(c_se_nc_1, 1, iec60870_asdu:setpoint_short(100, 1.5))),
+    ?assertMatch({execute, #{value := 1.5}}, recv_cb()),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, recv_asdu(S)),
+    ?assertMatch(#asdu{cot = act_term, negative = false}, recv_asdu(S)).
+
+%% A rejected select arms nothing, and a rejected operate leaves the earlier
+%% select armed: 2.5 does not match it, 1.5 does.
+select_non_finite(Config) ->
+    S = active(Config),
+    Send = fun(NS, Value, Select) ->
+                   Obj = iec60870_asdu:setpoint_short(100, Value, #{select => Select}),
+                   send_i(S, NS, 0, cmd_asdu(c_se_nc_1, 1, Obj)),
+                   recv_asdu(S)
+           end,
+    ?assertMatch(#asdu{cot = act_con, negative = true}, Send(0, nan, true)),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, Send(1, 1.5, true)),
+    ?assertMatch({select, #{value := 1.5}}, recv_cb()),
+    ?assertMatch(#asdu{cot = act_con, negative = true}, Send(2, nan, false)),
+    ?assertMatch(#asdu{cot = act_con, negative = true}, Send(3, 2.5, false)),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, Send(4, 1.5, false)),
+    ?assertMatch({execute, #{value := 1.5}}, recv_cb()).
+
+parameter_non_finite(Config) ->
+    S = active(Config),
+    send_i(S, 0, 0, cmd_asdu(p_me_nc_1, 1,
+                             iec60870_asdu:parameter_short(100, nan, low_limit))),
+    ?assertMatch(#asdu{type = p_me_nc_1, cot = act_con, negative = true}, recv_asdu(S)),
+    send_i(S, 1, 0, cmd_asdu(p_me_nc_1, 1,
+                             iec60870_asdu:parameter_short(100, 1.5, low_limit))),
+    ?assertMatch({set_parameter, 1, 100, 1.5, _}, recv_cb()).
+
+%% A server can report a failed measurement; repeating it is no change.
+spontaneous_nan(Config) ->
+    S = active(Config),
+    Server = ?config(server, Config),
+    Update = fun(V) ->
+                     iec60870_server:update(Server, {1, 100},
+                                            #{type => m_me_nc_1, value => V})
+             end,
+    ok = Update(nan),
+    ok = Update(nan),
+    ok = Update(1.5),
+    ?assertMatch(#asdu{cot = spontaneous, objects = [#object{ioa = 100, value = nan}]},
+                 recv_asdu(S)),
+    ?assertMatch(#asdu{cot = spontaneous, objects = [#object{ioa = 100, value = 1.5}]},
                  recv_asdu(S)).
 
 %%%===================================================================

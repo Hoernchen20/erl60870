@@ -84,6 +84,24 @@ decode_truncated_timestamp_test() ->
     ?assertEqual({error, truncated},
                  iec60870_asdu:decode(<<30, 1, 3, 0, 1, 0, 1, 0, 0, 1, 9, 9, 9>>)).
 
+%% A NaN must not cost the other objects of the ASDU, SQ = 0 or 1.
+decode_nan_keeps_other_objects_test_() ->
+    One = <<0, 0, 16#80, 16#3F, 0>>,
+    NaN = <<0, 0, 16#C0, 16#7F, 0>>,
+    [?_assertMatch({ok, #asdu{objects = [#object{ioa = 1, value = 1.0},
+                                         #object{ioa = 2, value = nan},
+                                         #object{ioa = 3, value = 1.0}]}, <<>>},
+                   iec60870_asdu:decode(Bin))
+     || Bin <- [<<13, 3, 3, 0, 1, 0, 1, 0, 0, One/binary, 2, 0, 0, NaN/binary,
+                  3, 0, 0, One/binary>>,
+                <<13, 16#83, 3, 0, 1, 0, 1, 0, 0, One/binary, NaN/binary,
+                  One/binary>>]].
+
+%% Too few octets for the R32 is still an error.
+decode_truncated_short_float_test() ->
+    ?assertEqual({error, truncated},
+                 iec60870_asdu:decode(<<13, 1, 3, 0, 1, 0, 1, 0, 0, 0, 16#C0, 16#7F>>)).
+
 decode_unsupported_type_test() ->
     ?assertEqual({error, {unsupported_type, 99}},
                  iec60870_asdu:decode(<<99, 1, 6, 0, 1, 0, 0, 0, 0>>)).

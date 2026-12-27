@@ -20,6 +20,11 @@ see `is_counter/1`) `group` instead means the counter interrogation group
 1..4 (`docs/DESIGN.md` section 7) — the two families never overlap on one
 point since a point has exactly one type.
 
+The value of a short float (`m_me_nc_1` / `m_me_tf_1`) may also be `nan`,
+`infinity` or `neg_infinity` (`t:iec60870_type:short_float/0`), both sent and
+received. The quality is independent of it: a station may send `nan` without
+`invalid`.
+
 This module normalises such a map (`spec_to_point/1`) and turns a stored
 point into the `#object{}` the codec consumes (`to_object/3`). For a client,
 `from_object/2` goes the other way. It is

@@ -404,6 +404,9 @@ own freeze + dump, same as `interrogation/3`.
   `act_con`) and the select stays armed for a correct retry; an operate that
   arrives after the timeout, with no matching select left, runs as a direct
   execute.
+- **NaN or infinity in a C_SE_NC_1** (section 10): negative `act_con`, for the
+  select as for the operate, without calling the callback. An outstanding
+  select stays armed. Callbacks therefore always get a number.
 - `{async, Ref, _}` ⇒ positive `act_con` immediately, `act_term` withheld
   until `iec60870_server:command_result(Ref, ok | {error, Cot})` — `Ref` is
   bound to its server in `iec60870_registry` (`bind_command/2` /
@@ -489,7 +492,8 @@ async form:
   i16/float like the matching measured-value type; `Qpm` is `#{kind =>
   not_used | threshold_value | smoothing_factor | low_limit | high_limit |
   0..63, in_operation => boolean(), local_change => boolean()}`, the decoded
-  QPM) → `act_con` (P/N per result) → `act_term` on success.
+  QPM) → `act_con` (P/N per result) → `act_term` on success. NaN or infinity
+  in a P_ME_NC_1 gets a negative `act_con` without calling the callback.
 - **P_AC_NA_1** (113): recv `act` → `activate_parameter/4` (`Qpa` is
   `not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`,
   the decoded QPA) → `act_con` / `act_term` the same way.
@@ -589,6 +593,16 @@ returns the per-server supervisor for embedding in a user tree;
 | Parameter | P_ME_NA_1 (110), P_ME_NB_1 (111), P_ME_NC_1 (112), P_AC_NA_1 (113) |
 
 CP56Time2a only for timestamped variants; CP24Time2a / CP16Time2a not in v1.
+
+**NaN and infinity in a short float** (types 13, 36, 50, 112). Erlang floats
+cannot hold them, so `value` is then the atom `nan`, `infinity` or
+`neg_infinity`, in both directions. A station may send NaN for a failed
+measurement, and it must not cost the other objects of the ASDU. The sign and
+payload bits of a NaN are not kept: `nan` is sent as `16#7FC00000`, so the
+mirror of a command with another NaN is not bit-identical. The quality is
+passed on as received; the codec does not add `invalid`. A server rejects
+commands and parameters with such a value (section 7). Not checked: whether
+IEC 60870-5-4 restricts these values.
 
 ## 11. TLS (IEC 62351-3) — done
 

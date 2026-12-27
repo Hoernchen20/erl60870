@@ -93,6 +93,13 @@ Legend: ✅ supported · — not yet implemented
 | 112 | P_ME_NC_1 | Parameter of measured value, short floating point value | ✅ | — | — |
 | 113 | P_AC_NA_1 | Parameter activation | ✅ | — | — |
 
+## Short floating point values
+
+NaN and infinity are supported in types 13, 36, 50 and 112, as the values
+`nan`, `infinity` and `neg_infinity`. The 104 server can send them as measured
+values; it rejects set point commands (50) and parameters (112) that contain
+them with a negative `act_con`. See [docs/DESIGN.md](DESIGN.md) section 10.
+
 ## File transfer
 
 Not implemented. IDs 120–127 (`F_FR_NA_1` … `F_SC_NB_1`) are out of scope for

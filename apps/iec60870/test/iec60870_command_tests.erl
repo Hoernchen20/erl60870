@@ -151,7 +151,12 @@ reply_compares_what_was_sent_test_() ->
     [?_assertEqual(confirmed, iec60870_command:reply(Req, received(Req, act_con, false)))
      || Req <- [setpoint(0.1, #{select => false, ql => 0}),
                 setpoint(3, #{select => false, ql => 0}),
-                setpoint(1.5, undefined)]].
+                setpoint(1.5, undefined),
+                setpoint(nan, #{select => false, ql => 0})]].
+
+reply_non_finite_mismatch_test() ->
+    Con = received(setpoint(nan, undefined), act_con, false),
+    ?assertEqual(nomatch, iec60870_command:reply(setpoint(infinity, undefined), Con)).
 
 %% The time in a clock synchronisation confirmation may be the station's own.
 reply_clock_sync_test() ->

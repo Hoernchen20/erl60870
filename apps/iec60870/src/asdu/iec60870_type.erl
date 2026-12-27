@@ -18,14 +18,15 @@ decision 5):
   `#{transient => boolean()}`
 - normalized / scaled: `value` is the raw 16-bit signed integer (normalized
   fraction = value / 32768)
-- short float: `value` is a `t:float/0`
+- short float: `value` is a `t:short_float/0`: a float, or `nan`, `infinity` or
+  `neg_infinity`, which Erlang floats cannot express
 - integrated total: `value` is the 32-bit signed counter, `qualifier` is
   `#{sequence => 0..31, carry => boolean(), adjusted => boolean()}`
 - commands: `qualifier` carries `#{select => boolean(), qu => 0..31}`
   (single/double/step) or `#{select => boolean(), ql => 0..127}` (set point)
 - timestamped variants: `timestamp` is a `#cp56{}`
-- parameter of measured value: `value` is the raw i16/float like the matching
-  measured-value type, `qualifier` is `#{kind => not_used | threshold_value |
+- parameter of measured value: `value` is the raw i16 / short float like the
+  matching measured-value type, `qualifier` is `#{kind => not_used | threshold_value |
   smoothing_factor | low_limit | high_limit | 0..63, in_operation =>
   boolean(), local_change => boolean()}` (QPM)
 - parameter activation: `value` is `not_used | act_deact_parameter |
@@ -36,6 +37,16 @@ decision 5):
 
 -export([id_to_name/1, name_to_id/1, payload_size/1]).
 -export([encode_payload/2, decode_payload/3]).
+-export([is_non_finite/1]).
+
+-export_type([short_float/0]).
+
+-doc """
+Value of a short floating point number (R32). Every NaN is decoded to `nan`,
+whatever its sign and payload bits, and `nan` is encoded as the quiet NaN
+`16#7FC00000`. An integer is accepted for encoding too.
+""".
+-type short_float() :: float() | nan | infinity | neg_infinity.
 
 %%%===================================================================
 %%% Type identification map (docs/DESIGN.md section 10)
@@ -140,6 +151,15 @@ payload_size(p_me_na_1) -> 3;
 payload_size(p_me_nb_1) -> 3;
 payload_size(p_me_nc_1) -> 5;
 payload_size(p_ac_na_1) -> 1.
+
+-doc """
+Whether a decoded value is a NaN or an infinity, see `t:short_float/0`.
+""".
+-spec is_non_finite(term()) -> boolean().
+is_non_finite(nan) -> true;
+is_non_finite(infinity) -> true;
+is_non_finite(neg_infinity) -> true;
+is_non_finite(_) -> false.
 
 %%%===================================================================
 %%% Payload encode
@@ -344,9 +364,19 @@ vti_take(<<T:1, U:7, R/binary>>) ->
 i16(V) when is_integer(V), V >= -32768, V =< 32767 -> <<V:16/little-signed>>.
 i16_take(<<V:16/little-signed, R/binary>>) -> {V, R}.
 
-%% R32 — IEEE 754 single precision, little-endian.
+%% R32 — IEEE 754 single precision, little-endian. A float segment does not
+%% match NaN or infinity, so those are told apart by their bits.
+f32(nan) -> <<16#7FC00000:32/little>>;
+f32(infinity) -> <<16#7F800000:32/little>>;
+f32(neg_infinity) -> <<16#FF800000:32/little>>;
 f32(V) when is_number(V) -> <<(float(V)):32/little-float>>.
-f32_take(<<V:32/little-float, R/binary>>) -> {V, R}.
+
+f32_take(<<V:32/little-float, R/binary>>) -> {V, R};
+f32_take(<<Bits:32/little, R/binary>>) -> {non_finite(Bits), R}.
+
+non_finite(16#7F800000) -> infinity;
+non_finite(16#FF800000) -> neg_infinity;
+non_finite(_) -> nan.
 
 %% BCR — binary counter reading (4-octet value + 1-octet sequence notation).
 bcr(V, Seq, Carry, Adjusted, Invalid)

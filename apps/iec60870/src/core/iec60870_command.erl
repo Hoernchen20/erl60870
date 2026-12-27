@@ -25,6 +25,9 @@ command, `0..3` for double / regulating step, a raw i16 or float for
 setpoints; `qualifier` is `#{select => boolean(), qu => 0..31}`
 (single/double/step) or `#{select => boolean(), ql => 0..127}` (setpoints) —
 `select` mirrors the S/E bit also broken out as the top-level `select` field.
+
+A short float setpoint with NaN or infinity never reaches the callbacks: the
+server rejects it.
 """.
 -type command() :: #{type := iec60870_asdu:type_name(),
                      coa := 0..65535,

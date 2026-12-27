@@ -113,6 +113,38 @@ r32_little_endian_test() ->
     ?assertEqual(<<16#00, 16#00, 16#80, 16#3F, 16#00>>,
                  enc(m_me_nc_1, #object{value = 1.0, quality = []})).
 
+%% IEEE 754 single: exponent all ones; mantissa zero is infinity, else NaN.
+r32_non_finite_test_() ->
+    [{lists:flatten(io_lib:format("~p ~p", [Type, V])),
+      [?_assertEqual(<<R32/binary, Tail/binary>>, enc(Type, Obj#object{value = V})),
+       ?_assertEqual(Obj#object{value = V}, dec(Type, 1, <<R32/binary, Tail/binary>>))]}
+     || {V, R32} <- [{nan, <<16#00, 16#00, 16#C0, 16#7F>>},
+                     {infinity, <<16#00, 16#00, 16#80, 16#7F>>},
+                     {neg_infinity, <<16#00, 16#00, 16#80, 16#FF>>}],
+        {Type, Obj, Tail} <-
+            [{m_me_nc_1, #object{ioa = 1, quality = [invalid]}, <<16#80>>},
+             {m_me_tf_1, #object{ioa = 1, timestamp = #cp56{year = 24, month = 2,
+                                                            day_of_month = 29}},
+              <<0, 0, 0, 0, 0, 29, 2, 24>>},
+             {c_se_nc_1, #object{ioa = 1, qualifier = #{select => true, ql => 2}},
+              <<16#82>>},
+             {p_me_nc_1, #object{ioa = 1, qualifier = #{kind => low_limit,
+                                                        in_operation => true,
+                                                        local_change => false}},
+              <<3>>}]].
+
+%% Sign and payload of a NaN are not kept.
+r32_any_nan_test_() ->
+    [?_assertMatch(#object{value = nan}, dec(m_me_nc_1, 1, <<Bits:32/little, 0>>))
+     || Bits <- [16#7F800001, 16#7FBFFFFF, 16#7FFFFFFF, 16#FF800001, 16#FFC00000,
+                 16#FFFFFFFF]].
+
+%% The largest finite values are next to the infinities.
+r32_largest_finite_test_() ->
+    [?_assertMatch(#object{value = V} when is_float(V),
+                   dec(m_me_nc_1, 1, <<Bits:32/little, 0>>))
+     || Bits <- [16#7F7FFFFF, 16#FF7FFFFF]].
+
 %%%===================================================================
 %%% Integrated totals (BCR)
 %%%===================================================================
