@@ -82,6 +82,124 @@ mirror_test() ->
     ?assertEqual([Obj], Mirrored#asdu.objects).
 
 %%%===================================================================
+%%% reply/2
+%%%===================================================================
+
+reply_outcome_test_() ->
+    [{lists:flatten(io_lib:format("~p: ~p negative=~p", [ReqCot, Cot, Neg])),
+      ?_assertEqual(Expected, begin
+                                  R = request(ReqCot),
+                                  iec60870_command:reply(R, received(R, Cot, Neg))
+                              end)}
+     || {ReqCot, Cot, Neg, Expected} <-
+            [{act, act_con, false, confirmed},
+             {act, act_con, true, {rejected, act_con}},
+             {act, act_term, false, terminated},
+             {act, act_term, true, failed},
+             {deact, deact_con, false, confirmed},
+             {deact, deact_con, true, {rejected, deact_con}},
+             %% confirmations of the other request
+             {act, deact_con, false, nomatch},
+             {act, deact_con, true, nomatch},
+             {deact, act_con, false, nomatch},
+             {deact, act_con, true, nomatch},
+             {deact, act_term, false, nomatch},
+             {deact, act_term, true, nomatch},
+             %% with or without the P/N bit
+             {act, unknown_type_id, true, {rejected, unknown_type_id}},
+             {act, unknown_cot, true, {rejected, unknown_cot}},
+             {act, unknown_coa, true, {rejected, unknown_coa}},
+             {act, unknown_ioa, true, {rejected, unknown_ioa}},
+             {act, unknown_ioa, false, {rejected, unknown_ioa}},
+             {deact, unknown_cot, true, {rejected, unknown_cot}},
+             %% neither a confirmation nor a refusal
+             {act, act, false, nomatch},
+             {act, spontaneous, false, nomatch},
+             {act, 48, false, nomatch},
+             {act, 48, true, {rejected, 48}}]].
+
+%% A late reply to an earlier command must not confirm this one.
+reply_other_request_test_() ->
+    Req = request(act),
+    [Obj] = Req#asdu.objects,
+    Con = received(Req, act_con, false),
+    [{Title, ?_assertEqual(nomatch, iec60870_command:reply(Req, Reply))}
+     || {Title, Reply} <-
+            [{"type", Con#asdu{type = c_dc_na_1, objects = [Obj#object{value = 1}]}},
+             {"common address", Con#asdu{coa = 2}},
+             {"object address", Con#asdu{objects = [Obj#object{ioa = 1}]}},
+             {"value", Con#asdu{objects = [Obj#object{value = false}]}},
+             {"select", Con#asdu{objects = [Obj#object{qualifier = #{select => true,
+                                                                    qu => 1}}]}},
+             {"qualifier", Con#asdu{objects = [Obj#object{qualifier = #{select => false,
+                                                                       qu => 2}}]}},
+             {"test bit", Con#asdu{test = true}},
+             {"originator", Con#asdu{orig_addr = 8}},
+             {"no object", Con#asdu{objects = []}},
+             {"two objects", Con#asdu{objects = [Obj, Obj]}}]].
+
+%% Some stations, and every one with a one-octet COT, answer with originator 0.
+reply_without_originator_test() ->
+    Req = request(act),
+    Con = received(Req, act_con, false),
+    ?assertEqual(confirmed, iec60870_command:reply(Req, Con#asdu{orig_addr = 0})),
+    ?assertEqual(confirmed, iec60870_command:reply(Req#asdu{orig_addr = 0}, Con)).
+
+%% 0.1 comes back as 0.10000000149011612, an integer as a float, a missing
+%% qualifier as its default.
+reply_compares_what_was_sent_test_() ->
+    [?_assertEqual(confirmed, iec60870_command:reply(Req, received(Req, act_con, false)))
+     || Req <- [setpoint(0.1, #{select => false, ql => 0}),
+                setpoint(3, #{select => false, ql => 0}),
+                setpoint(1.5, undefined)]].
+
+%% The time in a clock synchronisation confirmation may be the station's own.
+reply_clock_sync_test() ->
+    T = #cp56{year = 24, month = 2, day_of_month = 29},
+    Req = #asdu{type = c_cs_na_1, cot = act, coa = 1,
+                objects = [iec60870_asdu:clock_sync(T)]},
+    Con = Req#asdu{cot = act_con,
+                   objects = [iec60870_asdu:clock_sync(T#cp56{minute = 5})]},
+    ?assertEqual(confirmed, iec60870_command:reply(Req, Con)),
+    ?assertEqual(nomatch, iec60870_command:reply(Req, Con#asdu{coa = 2})).
+
+reply_interrogation_test() ->
+    Req = #asdu{type = c_ic_na_1, cot = act, coa = 1,
+                objects = [iec60870_asdu:interrogation(20)]},
+    ?assertEqual(confirmed, iec60870_command:reply(Req, received(Req, act_con, false))),
+    ?assertEqual(terminated, iec60870_command:reply(Req, received(Req, act_term, false))),
+    Group = Req#asdu{cot = act_con, objects = [iec60870_asdu:interrogation(21)]},
+    ?assertEqual(nomatch, iec60870_command:reply(Req, Group)).
+
+%% A read is answered by the point itself, not by a confirmation.
+reply_read_test() ->
+    Req = #asdu{type = c_rd_na_1, cot = request, coa = 1, orig_addr = 7,
+                objects = [iec60870_asdu:read_command(100)]},
+    Data = #asdu{type = m_me_nc_1, cot = request, coa = 1, orig_addr = 7,
+                 objects = [iec60870_asdu:measured_value_short(100, 1.5)]},
+    ?assertEqual(answered, iec60870_command:reply(Req, Data)),
+    ?assertEqual(nomatch, iec60870_command:reply(Req, Data#asdu{cot = spontaneous})),
+    ?assertEqual(nomatch, iec60870_command:reply(Req, Data#asdu{coa = 2})),
+    ?assertEqual(nomatch, iec60870_command:reply(
+                            Req, Data#asdu{objects = [#object{ioa = 101, value = 1.5}]})),
+    ?assertEqual({rejected, unknown_ioa},
+                 iec60870_command:reply(Req, received(Req, unknown_ioa, true))).
+
+%% The mirror of a request as the client gets it: through the codec.
+received(Req, Cot, Negative) ->
+    Mirror = iec60870_command:mirror(Req, Cot, Negative),
+    {ok, Asdu, <<>>} = iec60870_asdu:decode(iec60870_asdu:encode(Mirror)),
+    Asdu.
+
+request(Cot) ->
+    #asdu{type = c_sc_na_1, cot = Cot, coa = 1, orig_addr = 7,
+          objects = [iec60870_asdu:single_command(100, true, #{qu => 1})]}.
+
+setpoint(Value, Qualifier) ->
+    #asdu{type = c_se_nc_1, cot = act, coa = 1,
+          objects = [#object{ioa = 300, value = Value, qualifier = Qualifier}]}.
+
+%%%===================================================================
 %%% Helpers
 %%%===================================================================
 

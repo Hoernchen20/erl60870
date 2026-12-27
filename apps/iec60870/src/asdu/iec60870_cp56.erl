@@ -21,6 +21,7 @@ The record lives in `include/iec60870_asdu.hrl` because hand-assembled ASDUs
 
 -export([to_binary/1, from_binary/1]).
 -export([from_datetime/1, to_datetime/1, from_timestamp/1, to_timestamp/1]).
+-export([is_date/1]).
 
 -define(EPOCH_GREGORIAN_SECONDS, 62167219200). %% {{1970,1,1},{0,0,0}}
 
@@ -83,7 +84,8 @@ from_timestamp(Millis) when is_integer(Millis) ->
 
 -doc """
 `#cp56{}` to milliseconds since the Unix epoch, interpreting the value as UTC
-and the year as 2000..2099.
+and the year as 2000..2099. Crashes if the fields are not a date and time, see
+`is_date/1`.
 """.
 -spec to_timestamp(#cp56{}) -> integer().
 to_timestamp(#cp56{milliseconds = MS, minute = Min, hour = Hour,
@@ -91,6 +93,17 @@ to_timestamp(#cp56{milliseconds = MS, minute = Min, hour = Hour,
     Secs = calendar:datetime_to_gregorian_seconds(
              {{2000 + Year, Month, Day}, {Hour, Min, 0}}),
     (Secs - ?EPOCH_GREGORIAN_SECONDS) * 1000 + MS.
+
+-doc """
+Whether the fields make up an existing date and time of day. `from_binary/1`
+accepts any 7 octets, and a station whose clock was never set may send, for
+example, all zeroes (day 0 of month 0). The `invalid` flag is not looked at.
+""".
+-spec is_date(#cp56{}) -> boolean().
+is_date(#cp56{milliseconds = MS, minute = Min, hour = Hour,
+              day_of_month = Day, month = Month, year = Year}) ->
+    MS =< 59999 andalso Min =< 59 andalso Hour =< 23 andalso Year =< 99
+        andalso calendar:valid_date(2000 + Year, Month, Day).
 
 bit(true) -> 1;
 bit(false) -> 0.

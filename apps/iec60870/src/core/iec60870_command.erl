@@ -5,16 +5,17 @@ Command decode/match/mirror helpers (`docs/DESIGN.md` section 7).
 Pure and transport-free, like `m:iec60870_point` and `m:iec60870_batch`: it
 turns a decoded single-object `#asdu{}` into the public command map the
 `select/2` / `execute/2` callbacks see, decides whether an operate matches an
-outstanding select, and builds the `act_con` / `act_term` mirror ASDU. The
+outstanding select, and builds the `act_con` / `act_term` mirror ASDU. For a
+client, `reply/2` tells what a received ASDU says about a request. The
 protocol mechanics (timers, callback dispatch, the connection owner) live in
 `m:iec60870_server_ctl`.
 """.
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
--export([is_command/1, to_map/1, matches/2, mirror/3]).
+-export([is_command/1, to_map/1, matches/2, mirror/3, reply/2]).
 
--export_type([command/0]).
+-export_type([command/0, reply/0]).
 
 -doc """
 The map handed to the `select/2` / `execute/2` callbacks (`docs/DESIGN.md`
@@ -33,6 +34,19 @@ setpoints; `qualifier` is `#{select => boolean(), qu => 0..31}`
                      qualifier := map(),
                      orig_addr := 0..255,
                      test := boolean()}.
+
+-doc """
+What a received ASDU says about a request, see `reply/2`:
+
+- `confirmed` — `act_con`, or `deact_con` for a deactivation.
+- `terminated` — `act_term`: the activation is finished.
+- `failed` — negative `act_term`: it had been confirmed, but did not succeed.
+- `{rejected, Cot}` — refused. `Cot` is `act_con` / `deact_con` for a negative
+  confirmation, otherwise the reason given, such as `unknown_ioa`.
+- `answered` — the point asked for by a read command.
+""".
+-type reply() :: confirmed | terminated | failed | answered
+               | {rejected, iec60870_cot:cot()}.
 
 %%%===================================================================
 %%% API
@@ -83,9 +97,64 @@ transmission and P/N bit replaced.
 mirror(#asdu{} = Asdu, Cot, Negative) when is_boolean(Negative) ->
     Asdu#asdu{cot = Cot, negative = Negative}.
 
+-doc """
+What `Reply`, received by a client, says about the `Request` it sent: a command,
+parameter, or system command in control direction with exactly one object.
+`nomatch` if it is not a reply to this request.
+
+A station mirrors the request, so type, common address, test bit, and the
+object must be the same. The object is compared as encoded, S/E bit included:
+0.1 comes back as the nearest short float, and a late reply to an earlier
+command for the same point must not confirm this one. Only an identical earlier
+command cannot be told apart. For a clock synchronisation the time is not
+compared, as the station may put its own there. The originator address counts
+only if neither side has it at 0.
+
+A request to the global common address (255 or 65535), answered by each station
+with its own address, is not matched.
+""".
+-spec reply(#asdu{}, #asdu{}) -> reply() | nomatch.
+reply(#asdu{coa = Coa, test = Test, orig_addr = OA1} = Request,
+      #asdu{coa = Coa, test = Test, orig_addr = OA2} = Reply)
+  when OA1 =:= OA2; OA1 =:= 0; OA2 =:= 0 ->
+    case {Request, Reply} of
+        {#asdu{type = c_rd_na_1, objects = [#object{ioa = Ioa}]},
+         #asdu{type = Type, cot = request, negative = false,
+               objects = [#object{ioa = Ioa}]}} when Type =/= c_rd_na_1 ->
+            answered;
+        {#asdu{type = Type, objects = [Sent]}, #asdu{type = Type, objects = [Got]}} ->
+            case same_object(Type, Sent, Got) of
+                true -> outcome(Request#asdu.cot, Reply#asdu.cot, Reply#asdu.negative);
+                false -> nomatch
+            end;
+        _ ->
+            nomatch
+    end;
+reply(#asdu{}, #asdu{}) ->
+    nomatch.
+
 %%%===================================================================
 %%% Internal
 %%%===================================================================
+
+same_object(c_cs_na_1, #object{ioa = Ioa1}, #object{ioa = Ioa2}) ->
+    Ioa1 =:= Ioa2;
+same_object(Type, #object{ioa = Ioa1} = Sent, #object{ioa = Ioa2} = Got) ->
+    Ioa1 =:= Ioa2 andalso
+        iec60870_type:encode_payload(Type, Sent) =:= iec60870_type:encode_payload(Type, Got).
+
+%% outcome(cause of the request, cause of the reply, P/N bit)
+outcome(act, act_con, false) -> confirmed;
+outcome(act, act_term, false) -> terminated;
+outcome(act, act_term, true) -> failed;
+outcome(act, deact_con, _) -> nomatch;
+outcome(deact, deact_con, false) -> confirmed;
+outcome(deact, Cot, _) when Cot =:= act_con; Cot =:= act_term -> nomatch;
+outcome(_, Cot, _) when Cot =:= unknown_type_id; Cot =:= unknown_cot;
+                        Cot =:= unknown_coa; Cot =:= unknown_ioa ->
+    {rejected, Cot};
+outcome(_, Cot, true) -> {rejected, Cot};
+outcome(_, _, false) -> nomatch.
 
 is_select(#{select := S}) -> S =:= true;
 is_select(_) -> false.
