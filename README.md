@@ -129,10 +129,11 @@ step separately on OTP 27 and 28.
 ### Interop test
 
 `iec60870_interop_SUITE` tests the server against lib60870's real CS104
-master instead of a hand-written socket client. On the first run it
-downloads and builds a pinned lib60870 release into a local cache. This
+master instead of a hand-written socket client. `iec60870_client_interop_SUITE`
+runs lib60870's CS104 slave for the upcoming client. On the first run they
+download and build a pinned lib60870 release into a local cache. This
 needs `git`, `cmake`, `make`, `gcc`, and network access. If any of those is
-missing, the suite is skipped:
+missing, the suites are skipped:
 
 ```sh
 rebar3 ct --suite=apps/iec60870/test/iec60870_interop_SUITE

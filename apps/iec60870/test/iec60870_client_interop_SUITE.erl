@@ -1,0 +1,176 @@
+%%% The 104 client against `lib60870''s real CS104 slave
+%%% (`interop/slave_driver.c'), set up the way a redundant control centre
+%%% sees it: one server address, and one redundancy group on the server
+%%% holding two client addresses (127.0.0.1 and 127.0.0.2).
+%%%
+%%% The client does not exist yet. For now the cases play it with raw frames,
+%%% which checks the harness and pins down the switchover behaviour of
+%%% lib60870 that the client has to cope with.
+%%%
+%%% Skipped, like `iec60870_interop_SUITE', if lib60870 cannot be built.
+-module(iec60870_client_interop_SUITE).
+
+-include_lib("common_test/include/ct.hrl").
+-include_lib("iec60870/include/iec60870_asdu.hrl").
+
+-export([suite/0, all/0, init_per_suite/1, end_per_suite/1,
+         init_per_testcase/2, end_per_testcase/2]).
+-export([interrogate/1, single_command/1, peer_outside_group_refused/1,
+         standby_gets_no_events/1, abrupt_switchover_closes_old/1,
+         orderly_switchover_keeps_old/1, unacked_event_replayed/1]).
+
+-define(IP1, {127, 0, 0, 1}).
+-define(IP2, {127, 0, 0, 2}).
+-define(IP3, {127, 0, 0, 3}).
+
+suite() ->
+    [{timetrap, {seconds, 180}}].
+
+all() ->
+    [interrogate, single_command, peer_outside_group_refused,
+     standby_gets_no_events, abrupt_switchover_closes_old,
+     orderly_switchover_keeps_old, unacked_event_replayed].
+
+init_per_suite(Config) ->
+    case iec60870_interop_lib:build_driver("slave_driver", ?config(priv_dir, Config)) of
+        {ok, Driver} -> [{driver, Driver} | Config];
+        {error, Reason} -> {skip, Reason}
+    end.
+
+end_per_suite(_Config) ->
+    ok.
+
+init_per_testcase(_TC, Config) ->
+    Config.
+
+%% The port is owned by the test case process and closes with it.
+end_per_testcase(_TC, _Config) ->
+    ok.
+
+%%%===================================================================
+%%% Cases
+%%%===================================================================
+
+interrogate(Config) ->
+    Slave = start_slave(Config),
+    S = connect(Slave, ?IP1),
+    ok = startdt(S),
+    ok = send_asdu(S, 0, 0, c_ic_na_1, #object{ioa = 0, value = 20}),
+    #asdu{type = c_ic_na_1, cot = act_con, negative = false} = recv_asdu(S, 0),
+    #asdu{type = m_sp_na_1, cot = interrogated_station,
+          objects = [#object{ioa = 100, value = true}]} = recv_asdu(S, 1),
+    #asdu{type = m_me_nc_1, cot = interrogated_station,
+          objects = [#object{ioa = 200, value = 3.5}]} = recv_asdu(S, 2),
+    #asdu{type = c_ic_na_1, cot = act_term} = recv_asdu(S, 3),
+    _ = iec60870_interop_slave:expect(Slave, "GI 1 20").
+
+single_command(Config) ->
+    Slave = start_slave(Config),
+    S = connect(Slave, ?IP1),
+    ok = startdt(S),
+    Execute = #{select => false, qu => 0},
+    ok = send_asdu(S, 0, 0, c_sc_na_1,
+                   #object{ioa = 100, value = true, qualifier = Execute}),
+    #asdu{cot = act_con, negative = false} = recv_asdu(S, 0),
+    #asdu{cot = act_term} = recv_asdu(S, 1),
+    _ = iec60870_interop_slave:expect(Slave, "CMD 1 100 1 execute ok"),
+    ok = send_asdu(S, 1, 2, c_sc_na_1,
+                   #object{ioa = 999, value = true, qualifier = Execute}),
+    #asdu{cot = unknown_ioa, negative = true} = recv_asdu(S, 2),
+    _ = iec60870_interop_slave:expect(Slave, "CMD 1 999 1 execute rejected").
+
+peer_outside_group_refused(Config) ->
+    Slave = start_slave(Config),
+    S = connect(Slave, ?IP3),
+    {error, closed} = gen_tcp:recv(S, 0, 2000).
+
+standby_gets_no_events(Config) ->
+    Slave = start_slave(Config),
+    {A, B} = active_and_standby(Slave),
+    ok = iec60870_interop_slave:spontaneous(Slave, 100, true),
+    #asdu{cot = spontaneous} = recv_asdu(A, 0),
+    %% the standby link is alive, and the first thing on it is the TESTFR reply
+    ok = send_frame(B, {u, testfr_act}),
+    {u, testfr_con} = recv_frame(B).
+
+%% STARTDT on the standby while the other link is still started: lib60870
+%% closes the old one.
+abrupt_switchover_closes_old(Config) ->
+    Slave = start_slave(Config),
+    {A, B} = active_and_standby(Slave),
+    ok = startdt(B),
+    {error, closed} = gen_tcp:recv(A, 0, 2000).
+
+%% STOPDT first: the old link stays up as the new standby.
+orderly_switchover_keeps_old(Config) ->
+    Slave = start_slave(Config),
+    {A, B} = active_and_standby(Slave),
+    ok = send_frame(A, {u, stopdt_act}),
+    {u, stopdt_con} = recv_frame(A),
+    ok = startdt(B),
+    ok = send_frame(A, {u, testfr_act}),
+    {u, testfr_con} = recv_frame(A).
+
+%% The group's queue belongs to both clients: an event the first one never
+%% acknowledged goes to the second.
+unacked_event_replayed(Config) ->
+    Slave = start_slave(Config),
+    {A, B} = active_and_standby(Slave),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    ok = iec60870_interop_slave:spontaneous(Slave, 102, true),
+    #asdu{objects = [#object{ioa = 101}]} = recv_asdu(A, 0),
+    #asdu{objects = [#object{ioa = 102}]} = recv_asdu(A, 1),
+    ok = startdt(B),
+    #asdu{objects = [#object{ioa = 101}]} = recv_asdu(B, 0),
+    #asdu{objects = [#object{ioa = 102}]} = recv_asdu(B, 1).
+
+%%%===================================================================
+%%% Helpers
+%%%===================================================================
+
+start_slave(Config) ->
+    iec60870_interop_slave:start(?config(driver, Config), [["127.0.0.1", "127.0.0.2"]]).
+
+%% Two links from the two client addresses, the first one started.
+active_and_standby(Slave) ->
+    A = connect(Slave, ?IP1),
+    B = connect(Slave, ?IP2),
+    ok = startdt(A),
+    _ = iec60870_interop_slave:expect(Slave, "EVENT activated 127.0.0.1"),
+    %% a TESTFR reply proves the slave has taken the standby on
+    ok = send_frame(B, {u, testfr_act}),
+    {u, testfr_con} = recv_frame(B),
+    {A, B}.
+
+connect(Slave, LocalIp) ->
+    {ok, S} = gen_tcp:connect({127, 0, 0, 1}, iec60870_interop_slave:port(Slave),
+                              [binary, {ip, LocalIp}, {active, false}], 2000),
+    S.
+
+startdt(S) ->
+    ok = send_frame(S, {u, startdt_act}),
+    {u, startdt_con} = recv_frame(S),
+    ok.
+
+send_asdu(S, NS, NR, Type, Object) ->
+    Asdu = #asdu{type = Type, cot = act, coa = 1, objects = [Object]},
+    send_frame(S, {i, NS, NR, iec60870_asdu:encode(Asdu)}).
+
+send_frame(S, Frame) ->
+    gen_tcp:send(S, iec60870_104_apci:encode(Frame)).
+
+%% The next I-frame, which must carry N(S) = `NS'; S-frames are skipped.
+recv_asdu(S, NS) ->
+    case recv_frame(S) of
+        {s, _} ->
+            recv_asdu(S, NS);
+        {i, NS, _NR, Bin} ->
+            {ok, Asdu, <<>>} = iec60870_asdu:decode(Bin),
+            Asdu
+    end.
+
+recv_frame(S) ->
+    {ok, <<16#68, Len>>} = gen_tcp:recv(S, 2, 5000),
+    {ok, Body} = gen_tcp:recv(S, Len, 5000),
+    {ok, Frame, <<>>} = iec60870_104_apci:decode(<<16#68, Len, Body/binary>>),
+    Frame.
