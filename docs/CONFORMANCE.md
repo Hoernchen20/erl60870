@@ -6,11 +6,11 @@ and -104 — both name the same ASDU on the wire — so one table covers both.
 
 Current status, in one line: a 104 **server** implements the full v1 type set
 below end to end (see [docs/DESIGN.md](DESIGN.md) section 10 for the encoding
-decisions behind it). The 104 **client** and **101** are not implemented yet
-— see the [README roadmap](../README.md#roadmap) — so their columns are all
-"not yet" regardless of type ID; once they land they reuse the same ASDU
-codec (`iec60870_asdu`, `iec60870_type`), so the v1 column will carry over
-unchanged.
+decisions behind it). The 104 **client** is in development: it receives the
+same monitor types and interrogates the station, but sends no commands yet
+([docs/DESIGN.md](DESIGN.md) section 14). **101** is not implemented yet
+— see the [README roadmap](../README.md#roadmap) — and will reuse the same ASDU
+codec (`iec60870_asdu`, `iec60870_type`).
 
 Legend: ✅ supported · — not yet implemented
 
@@ -18,35 +18,35 @@ Legend: ✅ supported · — not yet implemented
 
 | ID | Name | Description | 104 server | 104 client | 101 |
 |---:|------|--------------|:---:|:---:|:---:|
-| 1  | M_SP_NA_1 | Single-point information | ✅ | — | — |
+| 1  | M_SP_NA_1 | Single-point information | ✅ | ✅ | — |
 | 2  | M_SP_TA_1 | Single-point information with time tag (CP24Time2a) | — | — | — |
-| 3  | M_DP_NA_1 | Double-point information | ✅ | — | — |
+| 3  | M_DP_NA_1 | Double-point information | ✅ | ✅ | — |
 | 4  | M_DP_TA_1 | Double-point information with time tag (CP24Time2a) | — | — | — |
-| 5  | M_ST_NA_1 | Step position information | ✅ | — | — |
+| 5  | M_ST_NA_1 | Step position information | ✅ | ✅ | — |
 | 6  | M_ST_TA_1 | Step position information with time tag (CP24Time2a) | — | — | — |
 | 7  | M_BO_NA_1 | Bitstring of 32 bit | — | — | — |
 | 8  | M_BO_TA_1 | Bitstring of 32 bit with time tag (CP24Time2a) | — | — | — |
-| 9  | M_ME_NA_1 | Measured value, normalized value | ✅ | — | — |
+| 9  | M_ME_NA_1 | Measured value, normalized value | ✅ | ✅ | — |
 | 10 | M_ME_TA_1 | Measured value, normalized value with time tag (CP24Time2a) | — | — | — |
-| 11 | M_ME_NB_1 | Measured value, scaled value | ✅ | — | — |
+| 11 | M_ME_NB_1 | Measured value, scaled value | ✅ | ✅ | — |
 | 12 | M_ME_TB_1 | Measured value, scaled value with time tag (CP24Time2a) | — | — | — |
-| 13 | M_ME_NC_1 | Measured value, short floating point value | ✅ | — | — |
+| 13 | M_ME_NC_1 | Measured value, short floating point value | ✅ | ✅ | — |
 | 14 | M_ME_TC_1 | Measured value, short floating point value with time tag (CP24Time2a) | — | — | — |
-| 15 | M_IT_NA_1 | Integrated totals | ✅ | — | — |
+| 15 | M_IT_NA_1 | Integrated totals | ✅ | ✅ | — |
 | 16 | M_IT_TA_1 | Integrated totals with time tag (CP24Time2a) | — | — | — |
 | 17 | M_EP_TA_1 | Event of protection equipment with time tag (CP24Time2a) | — | — | — |
 | 18 | M_EP_TB_1 | Packed start events of protection equipment with time tag (CP24Time2a) | — | — | — |
 | 19 | M_EP_TC_1 | Packed output circuit info of protection equipment with time tag (CP24Time2a) | — | — | — |
 | 20 | M_PS_NA_1 | Packed single-point information with status change detection | — | — | — |
 | 21 | M_ME_ND_1 | Measured value, normalized value without quality descriptor | — | — | — |
-| 30 | M_SP_TB_1 | Single-point information with time tag CP56Time2a | ✅ | — | — |
-| 31 | M_DP_TB_1 | Double-point information with time tag CP56Time2a | ✅ | — | — |
+| 30 | M_SP_TB_1 | Single-point information with time tag CP56Time2a | ✅ | ✅ | — |
+| 31 | M_DP_TB_1 | Double-point information with time tag CP56Time2a | ✅ | ✅ | — |
 | 32 | M_ST_TB_1 | Step position information with time tag CP56Time2a | — | — | — |
 | 33 | M_BO_TB_1 | Bitstring of 32 bit with time tag CP56Time2a | — | — | — |
-| 34 | M_ME_TD_1 | Measured value, normalized value with time tag CP56Time2a | ✅ | — | — |
-| 35 | M_ME_TE_1 | Measured value, scaled value with time tag CP56Time2a | ✅ | — | — |
-| 36 | M_ME_TF_1 | Measured value, short floating point value with time tag CP56Time2a | ✅ | — | — |
-| 37 | M_IT_TB_1 | Integrated totals with time tag CP56Time2a | ✅ | — | — |
+| 34 | M_ME_TD_1 | Measured value, normalized value with time tag CP56Time2a | ✅ | ✅ | — |
+| 35 | M_ME_TE_1 | Measured value, scaled value with time tag CP56Time2a | ✅ | ✅ | — |
+| 36 | M_ME_TF_1 | Measured value, short floating point value with time tag CP56Time2a | ✅ | ✅ | — |
+| 37 | M_IT_TB_1 | Integrated totals with time tag CP56Time2a | ✅ | ✅ | — |
 | 38 | M_EP_TD_1 | Event of protection equipment with time tag CP56Time2a | — | — | — |
 | 39 | M_EP_TE_1 | Packed start events of protection equipment with time tag CP56Time2a | — | — | — |
 | 40 | M_EP_TF_1 | Packed output circuit info of protection equipment with time tag CP56Time2a | — | — | — |
@@ -74,8 +74,8 @@ Legend: ✅ supported · — not yet implemented
 
 | ID | Name | Description | 104 server | 104 client | 101 |
 |---:|------|--------------|:---:|:---:|:---:|
-| 70  | M_EI_NA_1 | End of initialization | ✅ | — | — |
-| 100 | C_IC_NA_1 | Interrogation command | ✅ | — | — |
+| 70  | M_EI_NA_1 | End of initialization | ✅ | ✅ | — |
+| 100 | C_IC_NA_1 | Interrogation command | ✅ | ✅ | — |
 | 101 | C_CI_NA_1 | Counter interrogation command | ✅ | — | — |
 | 102 | C_RD_NA_1 | Read command | ✅ | — | — |
 | 103 | C_CS_NA_1 | Clock synchronization command | ✅ | — | — |
@@ -131,7 +131,7 @@ Configured per connection via `iec60870_104_conn:params()`
 
 | Parameter | Standard range | Default | This library |
 |---|---|---:|---|
-| t0 — connection establishment | 1–255 s | 30 s | enforced by a controlling connection; unused by the server |
+| t0 — connection establishment | 1–255 s | 30 s | enforced by the client; unused by the server |
 | t1 — sent I/U-frame confirmation | 1–255 s | 15 s | enforced; closes the connection on expiry |
 | t2 — acknowledge received I-frames | 1–255 s, t2 < t1 | 10 s | enforced (`t2 < t1` validated) |
 | t3 — idle-line test | 1–172800 s | 20 s | enforced; sends `TESTFR_ACT` |

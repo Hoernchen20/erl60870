@@ -1,0 +1,62 @@
+%%% `iec60870_client' callback module that reports every call to a test process
+%%% as `{cb, Call}', with helpers to wait for them in order.
+-module(iec60870_client_test_cb).
+-behaviour(iec60870_client).
+
+-export([init/1, points/3, connection_event/2, interrogation/4, end_of_init/3]).
+-export([next/0, activated/0, interrogated/1, quiet/0]).
+
+-define(TIMEOUT, 5000).
+
+init(fail) ->
+    error(told_to_fail);
+init(Test) when is_pid(Test) ->
+    report(init, Test).
+
+points([{{_, 666}, _} | _], _Info, _Test) ->
+    error(told_to_crash);
+points(Points, Info, Test) ->
+    report({points, Points, Info}, Test).
+
+connection_event({connected, _Endpoint, _Peer}, Test) -> report(connected, Test);
+connection_event({activated, _Endpoint}, Test) -> report(activated, Test);
+connection_event({down, _Endpoint, Reason}, Test) -> report({down, Reason}, Test).
+
+interrogation(Coa, Qoi, Result, Test) ->
+    report({interrogation, Coa, Qoi, Result}, Test).
+
+end_of_init(Coa, Info, Test) ->
+    report({end_of_init, Coa, Info}, Test).
+
+report(Call, Test) ->
+    Test ! {cb, Call},
+    {ok, Test}.
+
+%% The next call, whatever it is.
+next() ->
+    receive {cb, Call} -> Call after ?TIMEOUT -> error(no_callback) end.
+
+activated() ->
+    connected = next(),
+    activated = next(),
+    ok.
+
+%% Collect the points up to the end of a station interrogation of `Coa'. An end
+%% of initialization may come first.
+interrogated(Coa) ->
+    interrogated(Coa, []).
+
+interrogated(Coa, Acc) ->
+    case next() of
+        {points, Points, #{cot := interrogated_station}} ->
+            interrogated(Coa, Acc ++ [{Addr, V} || {Addr, #{value := V}} <- Points]);
+        {end_of_init, Coa, _} ->
+            interrogated(Coa, Acc);
+        {interrogation, Coa, 20, ok} ->
+            Acc
+    end.
+
+%% No call has been made. Only meaningful after waiting for something that
+%% comes later.
+quiet() ->
+    receive {cb, Call} -> error({unexpected, Call}) after 0 -> ok end.

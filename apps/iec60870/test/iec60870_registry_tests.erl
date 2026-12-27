@@ -42,6 +42,27 @@ down_cleanup_test() ->
         gen_server:stop(Reg)
     end.
 
+%% A supervisor may restart a process before the registry has seen the old one
+%% go down: suspended, it still holds the entry when the new one registers.
+dead_owner_replaced_test() ->
+    {ok, Reg} = iec60870_registry:start_link(),
+    try
+        {Old, MRef} = spawn_monitor(fun() -> receive release -> ok end end),
+        ?assertEqual(yes, iec60870_registry:register_name(inst_d, Old)),
+        ok = sys:suspend(Reg),
+        Self = self(),
+        Req = gen_server:send_request(Reg, {register, inst_d, Self}),
+        Old ! release,
+        receive {'DOWN', MRef, process, Old, _} -> ok after 1000 -> ?assert(false) end,
+        ok = sys:resume(Reg),
+        ?assertEqual({reply, yes}, gen_server:receive_response(Req, 1000)),
+        %% the late 'DOWN' of the old one leaves the new entry alone
+        ?assertEqual(no, iec60870_registry:register_name(inst_d, Self)),
+        ?assertEqual(Self, iec60870_registry:whereis_name(inst_d))
+    after
+        gen_server:stop(Reg)
+    end.
+
 wait_until(_Pred, 0) -> false;
 wait_until(Pred, N) ->
     case Pred() of

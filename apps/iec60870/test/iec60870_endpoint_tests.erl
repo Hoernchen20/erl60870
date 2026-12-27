@@ -26,3 +26,16 @@ single_endpoint_test() ->
     ?assertEqual({ok, a}, iec60870_endpoint:choose([a], [a], undefined)),
     ?assertEqual({ok, a}, iec60870_endpoint:choose([a], [a], a)),
     ?assertEqual(none, iec60870_endpoint:choose([a], [], a)).
+
+%% {wait before the next attempt, delay to pass in next time}
+backoff_test_() ->
+    Limits = #{min => 1000, max => 5000},
+    [{Title, ?_assertEqual(Expected, iec60870_endpoint:backoff(Delay, Active, Limits))}
+     || {Title, Expected, Delay, Active} <-
+            [{"first failure", {1000, 2000}, 1000, 0},
+             {"doubles", {2000, 4000}, 2000, 0},
+             {"up to the limit", {4000, 5000}, 4000, 0},
+             {"and stays there", {5000, 5000}, 5000, 0},
+             {"a lasting connection starts over", {1000, 2000}, 5000, 5000},
+             %% two controlling stations closing each other's connection
+             {"a short one does not", {5000, 5000}, 5000, 4999}]].

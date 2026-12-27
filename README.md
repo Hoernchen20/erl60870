@@ -8,8 +8,8 @@ starting with an **IEC 60870-5-104 server** (controlled station / RTU side).
 
 > **Status: 0.3.2, early release.** The 104 server is complete and
 > tested against a third-party master ([lib60870](https://github.com/mz-automation/lib60870)).
-> The public API may still change before 1.0. The 104 client and
-> IEC 60870-5-101 (serial) are not implemented yet (see [Roadmap](#roadmap)).
+> The public API may still change before 1.0. The 104 client is in development,
+> and IEC 60870-5-101 (serial) is not implemented yet (see [Roadmap](#roadmap)).
 
 ## Features
 
@@ -130,7 +130,7 @@ step separately on OTP 27 and 28.
 
 `iec60870_interop_SUITE` tests the server against lib60870's real CS104
 master instead of a hand-written socket client. `iec60870_client_interop_SUITE`
-runs lib60870's CS104 slave for the upcoming client. On the first run they
+tests the client against lib60870's CS104 slave. On the first run they
 download and build a pinned lib60870 release into a local cache. This
 needs `git`, `cmake`, `make`, `gcc`, and network access. If any of those is
 missing, the suites are skipped:

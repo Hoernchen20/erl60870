@@ -42,7 +42,7 @@ to its `m:iec60870_rgroup` by peer address.
 %% controlling role
 -export([start_link/1, startdt/1, stopdt/1]).
 %% owner API
--export([send_asdu/2, send_asdu/3, stop/1, info/1]).
+-export([send_asdu/2, send_asdu/3, stop/1, info/1, check_params/1]).
 %% gen_statem
 -export([init/1, callback_mode/0, handle_event/4, terminate/3, code_change/4]).
 
@@ -251,6 +251,18 @@ info(Conn) ->
 -spec stop(gen_statem:server_ref()) -> ok.
 stop(Conn) ->
     gen_statem:cast(Conn, stop).
+
+-doc """
+Whether `Overrides` are acceptable as the `params` of a connection, without
+opening one.
+""".
+-spec check_params(map()) -> ok | {error, {bad_param, term()}}.
+check_params(Overrides) ->
+    try init_params(#{params => Overrides}) of
+        _ -> ok
+    catch
+        error:{bad_param, _} = Reason -> {error, Reason}
+    end.
 
 %%%===================================================================
 %%% gen_statem

@@ -1,8 +1,9 @@
 # AGENTS.md
 
 Erlang/OTP library for IEC 60870-5 telecontrol. Today it is an IEC 60870-5-104
-**server** (controlled station); the 104 client and 101 are planned, not
-started. Requires OTP 27+; the only runtime dependency is `ranch`.
+**server** (controlled station); the 104 client is in development
+(`docs/DESIGN.md` section 14) and 101 is planned. Requires OTP 27+; the only
+runtime dependency is `ranch`.
 
 Read the relevant section of [docs/DESIGN.md](docs/DESIGN.md) before changing
 behaviour. Where it disagrees with the code, the code is right: some passages
@@ -34,8 +35,8 @@ The app is in `apps/iec60870/`:
   101 can reuse it. No processes, sockets, or calls into `104/` or `core/`.
 - `src/104/`: APCI codec, per-connection `gen_statem`, ranch listener, TLS
   defaults.
-- `src/core/`: public server API, command routing, redundancy groups, data
-  model, supervision.
+- `src/core/`: public server and client API, command routing, redundancy
+  groups, data model, supervision.
 - `include/iec60870_asdu.hrl`: public records. Changing them affects users.
 
 `examples/` is outside the rebar3 build, so no check covers it. After changing

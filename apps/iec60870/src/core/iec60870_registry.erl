@@ -37,7 +37,11 @@ supervisor drops its name).
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
--doc "Bind `Name` to `Pid`. Returns `no` if `Name` is already bound.".
+-doc """
+Bind `Name` to `Pid`. Returns `no` if `Name` is already bound to a living
+process. A dead one is replaced: a supervisor can restart a process before the
+registry has been told that the old one is gone.
+""".
 -spec register_name(name(), pid()) -> yes | no.
 register_name(Name, Pid) when is_pid(Pid) ->
     gen_server:call(?MODULE, {register, Name, Pid}).
@@ -101,13 +105,16 @@ init([]) ->
     {ok, #state{}}.
 
 handle_call({register, Name, Pid}, _From, State) ->
-    case ets:member(?TAB, Name) of
-        false ->
-            _ = monitor(process, Pid),
-            true = ets:insert_new(?TAB, {Name, Pid}),
-            {reply, yes, State};
-        true ->
-            {reply, no, State}
+    case ets:lookup(?TAB, Name) of
+        [{_, Old}] when node(Old) =/= node() ->
+            {reply, no, State};
+        [{_, Old}] ->
+            case is_process_alive(Old) of
+                true -> {reply, no, State};
+                false -> {reply, yes, bind(Name, Pid, State)}
+            end;
+        [] ->
+            {reply, yes, bind(Name, Pid, State)}
     end;
 handle_call({unregister, Name}, _From, State) ->
     _ = ets:delete(?TAB, Name),
@@ -136,3 +143,8 @@ terminate(_Reason, _State) ->
 
 code_change(_OldVsn, State, _Extra) ->
     {ok, State}.
+
+bind(Name, Pid, State) ->
+    _ = monitor(process, Pid),
+    true = ets:insert(?TAB, {Name, Pid}),
+    State.
