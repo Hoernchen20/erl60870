@@ -493,7 +493,8 @@ test_command(#asdu{coa = Coa} = Asdu, Conn, #state{coas = Coas} = State) ->
 set_parameter(#asdu{coa = Coa,
                     objects = [#object{ioa = Ioa, value = Value, qualifier = Qpm}]} = Asdu,
               Conn, #state{coas = Coas} = State) ->
-    case lists:member(Coa, Coas) of
+    %% NaN / infinity: rejected, as for a setpoint (see command/3)
+    case lists:member(Coa, Coas) andalso not iec60870_type:is_non_finite(Value) of
         false ->
             send_to(Conn, Asdu#asdu{cot = act_con, negative = true}),
             {noreply, State};
@@ -568,9 +569,12 @@ call_activate_parameter(Coa, Ioa, Qpa, #state{cb_mod = CbMod, cb_state = CbState
 %%%===================================================================
 
 %% Direct execute (S/E = 0, no prior select) or select-before-operate,
-%% dispatched on the single command object's S/E bit.
-command(#asdu{coa = Coa, objects = [_]} = Asdu, Conn, #state{coas = Coas} = State) ->
-    case lists:member(Coa, Coas) of
+%% dispatched on the single command object's S/E bit. A setpoint of NaN or
+%% infinity is rejected here: the callbacks expect a number, and must not act on
+%% such a value by accident. An outstanding select stays armed.
+command(#asdu{coa = Coa, objects = [#object{value = Value}]} = Asdu, Conn,
+        #state{coas = Coas} = State) ->
+    case lists:member(Coa, Coas) andalso not iec60870_type:is_non_finite(Value) of
         false ->
             send_to(Conn, iec60870_command:mirror(Asdu, act_con, true)),
             {noreply, State};

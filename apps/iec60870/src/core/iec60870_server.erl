@@ -27,7 +27,9 @@ and `c:set_parameter/5` + `c:activate_parameter/4` (P_ME_*/P_AC,
 unimplemented (no callback module, or the callback doesn't export the
 matching function) is rejected with a negative confirmation; an unimplemented
 `c:clock_sync/3` is acknowledged by default, since accepting a clock sync
-has no unsafe side effect. The read command (C_RD) and test command
+has no unsafe side effect. A short float setpoint or parameter whose value is
+NaN or infinity is rejected without calling the callback, so the callbacks
+always get a number. The read command (C_RD) and test command
 (C_TS_TA_1) are pure protocol mechanics with no semantic action, so they
 have no callback.
 """.

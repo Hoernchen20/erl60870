@@ -41,7 +41,8 @@
 
 %% One information object: an address plus its decoded, type-specific payload.
 %%
-%%   value     - decoded per type id (boolean | 0..3 | integer | float | ...)
+%%   value     - decoded per type id (boolean | 0..3 | integer | float | ...);
+%%               a short float may be nan | infinity | neg_infinity
 %%   quality   - quality flags as an atom list, [] when nominal
 %%               ([overflow | blocked | substituted | not_topical | invalid])
 %%   timestamp - #cp56{} for the timestamped variants (_TB_, _TD_, ...),

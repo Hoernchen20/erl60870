@@ -219,9 +219,11 @@ i16_g() -> range(-32768, 32767).
 i32_g() -> range(-2147483648, 2147483647).
 
 %% Values that are exactly representable as an IEEE-754 single, so `=:='
-%% survives the 32-bit narrowing on the wire.
+%% survives the 32-bit narrowing on the wire, or not a finite number.
 f32_g() ->
-    ?LET({N, D}, {range(-8000000, 8000000), oneof([1, 2, 4, 8, 16])}, N / D).
+    frequency([{4, ?LET({N, D}, {range(-8000000, 8000000), oneof([1, 2, 4, 8, 16])},
+                        N / D)},
+               {1, oneof([nan, infinity, neg_infinity])}]).
 
 inv_q(true)  -> [invalid];
 inv_q(false) -> [].
