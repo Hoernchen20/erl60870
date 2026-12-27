@@ -5,8 +5,9 @@ IEC 60870-5-104 (`docs/DESIGN.md` section 14).
 
 > #### In development {: .warning}
 >
-> The client connects to one endpoint over plain TCP, interrogates the station
-> and receives its data. Commands, several endpoints and TLS are not there yet.
+> The client connects to one endpoint over plain TCP, interrogates the station,
+> receives its data and sends commands. Several endpoints and TLS are not there
+> yet.
 
 A client is a supervision subtree. Start it under the library with
 `iec60870:start_client/2`, or under your own supervisor with `start_link/1`:
@@ -35,6 +36,7 @@ cannot reach its station is not an error: it keeps trying, and
 | `transport` | `tcp` | or `{tcp, Options}` for `gen_tcp:connect/3` |
 | `on_activated` | `[interrogation]` | `[]` to do no interrogation by itself |
 | `interrogation_timeout` | 30000 | ms without any answer or data belonging to the interrogation |
+| `command_timeout` | 10000 | ms to wait for each answer to a command or system function |
 | `reconnect` | `#{min => 1000, max => 30000}` | ms before the next attempt, doubled after each failure |
 | `params` | `#{}` | `k`, `w`, `t0` to `t3`, `max_outbox`, `cot_size`, `coa_size`, `ioa_size` (see `t:iec60870_104_conn:params/0`), and `orig_addr`, the originator address sent |
 
@@ -48,13 +50,49 @@ callback has seen it, so a crash can lose events; the interrogation that follows
 brings back current values only. If a callback crashes, the client starts over
 with `c:init/1` on the same connection. After repeated crashes it stops for
 good, unless your own supervisor restarts it.
+
+## Commands and system functions
+
+`command/2`, `counter_interrogate/2,3`, `read/3`, `clock_sync/2,3`, `test/2`,
+`set_parameter/2` and `activate_parameter/2` send one request and return its
+outcome:
+
+```erlang
+ok = iec60870_client:command(rtu7, #{type => c_sc_na_1, coa => 1, ioa => 100,
+                                     value => true}).
+```
+
+- Nothing is kept for later: without data transfer the answer is
+  `{error, not_active}`, and no command is ever repeated by the library.
+- They block the caller, but not the client. Several processes may use them at
+  the same time, except for two requests of the same type to the same address:
+  the second gets `{error, busy}`, as the answers could not be told apart.
+- They must not be called from a callback, which runs in the process that has
+  to receive the answer; the call exits with `calling_self`. Start a process
+  there, for example to set the clock in `c:connection_event/2`:
+
+```erlang
+connection_event({activated, _}, State) ->
+    _ = spawn(fun() -> iec60870_client:clock_sync(rtu7, 1) end),
+    {ok, State};
+```
+
+See `t:request_error/0` for what an error says about whether a command has been
+executed. Every request takes a `timeout` that overrides `command_timeout`,
+except `read/3` and `test/2`.
 """.
 
 -export([start_link/1, interrogate/2, interrogate/3, info/1]).
+-export([command/2, counter_interrogate/2, counter_interrogate/3, read/3,
+         clock_sync/2, clock_sync/3, test/2, set_parameter/2, activate_parameter/2]).
 
--export_type([client_ref/0, conn_event/0, interrogation_error/0, point_info/0, info/0]).
+-export_type([client_ref/0, conn_event/0, interrogation_error/0, point_info/0, info/0,
+              command/0, counter_opts/0, parameter/0, parameter_activation/0,
+              request_error/0]).
 
--doc "The client's name, or the pid of its supervisor.".
+-include_lib("iec60870/include/iec60870_asdu.hrl").
+
+-doc "The client's name, or the pid of its supervisor on this node.".
 -type client_ref() :: term() | pid().
 
 -doc """
@@ -83,6 +121,109 @@ Why an interrogation did not complete:
 """.
 -type interrogation_error() :: {rejected, iec60870_cot:cot()} | failed | timeout
                              | interrupted | not_active | not_sent | bad_address.
+
+-doc """
+Why a command or system function did not succeed.
+
+Not executed:
+
+- `{missing, Key}`, `{unknown_key, Key}`, `{bad_value, Key, Value}` — a mistake in
+  the request; nothing was sent. The global common address is a bad value too.
+- `not_active` — data transfer was not started; nothing was sent.
+- `busy` — another request of this type to this address is still running.
+- `not_sent` — it could not be sent in time.
+- `{rejected, Cot}` — refused by the station: `act_con` or `deact_con` for a
+  negative confirmation, or the reason given, such as `unknown_ioa`.
+- `{select_failed, Reason}` — the select of `select_and_execute` failed for
+  `Reason`; the execute was not sent.
+
+Not known, the command may have been executed or may still be:
+
+- `timeout` — no answer.
+- `not_terminated` — confirmed, but its end was not reported in time. Some
+  stations never do, see `until` in `t:command/0`.
+- `outcome_unknown` — the connection was lost, or the client stopped, before the
+  answer.
+- `failed` — confirmed, but then ended with a negative report.
+""".
+-type request_error() :: iec60870_client_config:reason()
+                       | not_active | busy | not_sent | timeout | not_terminated
+                       | outcome_unknown | failed
+                       | {rejected, iec60870_cot:cot()}
+                       | {select_failed, timeout | outcome_unknown | not_sent
+                                         | {rejected, iec60870_cot:cot()}}.
+
+-doc """
+A command to one information object.
+
+`type` and `value`:
+
+- `c_sc_na_1` — `true` (on) or `false`
+- `c_dc_na_1` — 2 (on) or 1 (off)
+- `c_rc_na_1` — 2 (higher) or 1 (lower)
+- `c_se_na_1`, `c_se_nb_1` — normalized or scaled set point, the raw 16-bit
+  integer
+- `c_se_nc_1` — short float set point; NaN and infinity are refused
+
+`mode`:
+
+- `execute` (default) — execute, whether selected before or not
+- `select` — only select; follow it with `execute` before the station's select
+  timeout
+- `cancel` — take back a select
+- `select_and_execute` — both: execute as soon as the select is confirmed
+
+`qu` (0 to 31, for the first three types) and `ql` (0 to 127, for set points) are
+the qualifiers of the command, 0 by default.
+
+`until => confirmed` returns `ok` once the station has accepted the command
+(`act_con`) instead of waiting for the end of its execution (`act_term`), for
+stations that do not report it.
+""".
+-type command() :: #{type := c_sc_na_1 | c_dc_na_1 | c_rc_na_1
+                           | c_se_na_1 | c_se_nb_1 | c_se_nc_1,
+                     coa := 0..65534,
+                     ioa := non_neg_integer(),
+                     value := boolean() | 1..2 | number(),
+                     mode => execute | select | cancel | select_and_execute,
+                     qu => 0..31,
+                     ql => 0..127,
+                     until => confirmed | terminated,
+                     timeout => pos_integer()}.
+
+-doc """
+`group` is `all` (default) or a counter group. `freeze` is `read` (default, no
+freeze), `freeze_no_reset`, `freeze_reset` or `reset`. `until` as in
+`t:command/0`.
+""".
+-type counter_opts() :: #{group => all | 1..4,
+                          freeze => read | freeze_no_reset | freeze_reset | reset,
+                          until => confirmed | terminated,
+                          timeout => pos_integer()}.
+
+-doc """
+A parameter of a measured value: `p_me_na_1` and `p_me_nb_1` with the raw 16-bit
+integer, `p_me_nc_1` with a number. `in_operation` is `true` and `local_change`
+`false` by default.
+""".
+-type parameter() :: #{type := p_me_na_1 | p_me_nb_1 | p_me_nc_1,
+                       coa := 0..65534,
+                       ioa := non_neg_integer(),
+                       value := number(),
+                       kind := not_used | threshold_value | smoothing_factor
+                             | low_limit | high_limit | 0..63,
+                       in_operation => boolean(),
+                       local_change => boolean(),
+                       timeout => pos_integer()}.
+
+-doc "What `activate_parameter/2` activates (default) or deactivates.".
+-type parameter_activation() :: #{coa := 0..65534,
+                                  ioa := non_neg_integer(),
+                                  qualifier := act_deact_parameter
+                                             | act_deact_persistent_cyclic
+                                             | not_used | 0..127,
+                                  action => activate | deactivate,
+                                  timeout => pos_integer()}.
 
 -doc """
 What the points of one `c:points/3` call have in common. `cot` tells why they
@@ -183,6 +324,86 @@ interrogate(Client, Coa, Qoi)
     iec60870_client_ctl:interrogate(process(Client, client_ctl, iec60870_client_ctl),
                                     Coa, Qoi).
 
+-doc """
+Send a command and wait until the station reports that it has been executed.
+
+`timeout` counts for each answer, so a command may take up to twice as long, and
+three times with `select_and_execute`. A drive that runs for a minute needs a
+longer one, or `until => confirmed`.
+
+A late answer to a command that timed out can be taken for the answer to an
+identical one sent after it; the protocol has nothing to tell them apart.
+""".
+-spec command(client_ref(), command()) -> ok | {error, request_error()}.
+command(Client, Command) when is_map(Command) ->
+    simple(Client, command, Command).
+
+-doc "Read all counters of a station: `counter_interrogate(Client, Coa, #{})`.".
+-spec counter_interrogate(client_ref(), 0..65534) -> ok | {error, request_error()}.
+counter_interrogate(Client, Coa) ->
+    counter_interrogate(Client, Coa, #{}).
+
+-doc """
+Interrogate, freeze or reset counters. On `ok` all values the station sent for it
+have been passed to `c:points/3`, with the cause `interrogated_counter` or
+`{interrogated_counter_group, N}`. The timeout starts again with each of them.
+
+If a station confirms a freeze but reports no end of it, use
+`until => confirmed`.
+""".
+-spec counter_interrogate(client_ref(), 0..65534, counter_opts()) ->
+          ok | {error, request_error()}.
+counter_interrogate(Client, Coa, Opts) when is_map(Opts) ->
+    simple(Client, counter_interrogation, Opts#{coa => Coa}).
+
+-doc """
+Read one information object. Like all data the point is also passed to
+`c:points/3`, with the cause `request`, before this returns.
+""".
+-spec read(client_ref(), 0..65534, non_neg_integer()) ->
+          {ok, iec60870_point:received()} | {error, request_error()}.
+read(Client, Coa, Ioa) ->
+    request(Client, read, #{coa => Coa, ioa => Ioa}).
+
+-doc "Set the station's clock to the system time: `clock_sync(Client, Coa, #{})`.".
+-spec clock_sync(client_ref(), 0..65534) -> ok | {error, request_error()}.
+clock_sync(Client, Coa) ->
+    clock_sync(Client, Coa, #{}).
+
+-doc """
+Set the station's clock. By default to the system time in UTC, taken when the
+request is sent. For a station that runs on local time give `time`: ms since the
+Unix epoch, sent as if it were UTC, or a `#cp56{}` record, which can also carry
+the summer time flag. The time for transmission is not compensated.
+
+A station that does not confirm clock synchronisation leads to
+`{error, timeout}`.
+""".
+-spec clock_sync(client_ref(), 0..65534, #{time => integer() | #cp56{},
+                                          timeout => pos_integer()}) ->
+          ok | {error, request_error()}.
+clock_sync(Client, Coa, Opts) when is_map(Opts) ->
+    simple(Client, clock_sync, Opts#{coa => Coa}).
+
+-doc """
+Send a test command (C_TS_TA_1) and wait for its confirmation. Shows that the
+station answers, not only the connection to it.
+""".
+-spec test(client_ref(), 0..65534) -> ok | {error, request_error()}.
+test(Client, Coa) ->
+    simple(Client, test, #{coa => Coa}).
+
+-doc "Set a parameter of a measured value. `ok` once the station has confirmed it.".
+-spec set_parameter(client_ref(), parameter()) -> ok | {error, request_error()}.
+set_parameter(Client, Parameter) when is_map(Parameter) ->
+    simple(Client, set_parameter, Parameter).
+
+-doc "Activate or deactivate a parameter. `ok` once the station has confirmed it.".
+-spec activate_parameter(client_ref(), parameter_activation()) ->
+          ok | {error, request_error()}.
+activate_parameter(Client, Activation) when is_map(Activation) ->
+    simple(Client, activate_parameter, Activation).
+
 -doc "A snapshot of the client's connection, for monitoring.".
 -spec info(client_ref()) -> info().
 info(Client) ->
@@ -192,7 +413,25 @@ info(Client) ->
 %%% Internal
 %%%===================================================================
 
-process(Sup, _Key, Module) when is_pid(Sup) ->
+%% Everything but `read' has no value to return.
+simple(Client, Function, Spec) ->
+    case request(Client, Function, Spec) of
+        ok -> ok;
+        {error, _} = Error -> Error
+    end.
+
+request(Client, Function, Spec) ->
+    Ctl = process(Client, client_ctl, iec60870_client_ctl),
+    try
+        iec60870_client_ctl:request(Ctl, Function, Spec)
+    catch
+        exit:{noproc, _} -> {error, not_active};
+        %% The client stopped or its callback crashed while the request was under way.
+        exit:{Reason, _} when Reason =/= calling_self -> {error, outcome_unknown}
+    end.
+
+%% On this node only: requests carry a monotonic time.
+process(Sup, _Key, Module) when is_pid(Sup), node(Sup) =:= node() ->
     require(iec60870_client_sup:child(Sup, Module));
 process(Name, Key, _Module) ->
     require(iec60870_registry:whereis_name({Key, Name})).

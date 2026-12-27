@@ -1,7 +1,7 @@
 -module(iec60870_client_ctl).
 -moduledoc """
-Client control process — callback state and interrogation (`docs/DESIGN.md`
-section 14).
+Client control process — callback state, interrogation, commands and system
+functions (`docs/DESIGN.md` section 14).
 
 One `gen_server` per client. `m:iec60870_client_group` passes it the messages of
 the connection; it calls the callback module and sends requests straight to the
@@ -10,12 +10,16 @@ connection that is started.
 One interrogation runs per common address at a time, as the replies to two of
 them could not be told apart reliably. Further ones for that address wait;
 other addresses are not held up by a station that does not answer.
+
+Commands and the like (`m:iec60870_client_request`) never wait: a second one
+that could not be told apart from one still running is refused. The caller is
+blocked until the outcome is known, this process is not.
 """.
 -behaviour(gen_server).
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
--export([start_link/2, conn_event/4, interrogate/3]).
+-export([start_link/2, conn_event/4, interrogate/3, request/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -record(state, {
@@ -25,6 +29,8 @@ other addresses are not held up by a station that does not answer.
     orig_addr             :: 0..255,
     on_activated          :: [interrogation],
     timeout               :: pos_integer(),
+    command_timeout       :: pos_integer(),
+    params                :: map(),
     cb_mod                :: module(),
     cb_state              :: term(),
     %% the connection with data transfer started
@@ -33,8 +39,13 @@ other addresses are not held up by a station that does not answer.
     tag = 0               :: non_neg_integer(),
     running = #{}         :: #{0..65535 => running()},
     %% oldest first; only for addresses with one running
-    waiting = []          :: [{0..65535, 20..36}]
+    waiting = []          :: [{0..65535, 20..36}],
+    requests = #{}        :: #{iec60870_client_request:key() => pending()}
 }).
+
+-type pending() :: #{request := iec60870_client_request:request(),
+                     from := gen_server:from(),
+                     tag := non_neg_integer(), timer := reference()}.
 
 -type running() :: #{request := #asdu{}, qoi := 20..36, confirmed := boolean(),
                      tag := non_neg_integer(), timer := reference()}.
@@ -57,6 +68,15 @@ conn_event(Ctl, Endpoint, Conn, Payload) ->
 interrogate(Ctl, Coa, Qoi) ->
     gen_server:cast(Ctl, {interrogate, Coa, Qoi}).
 
+-doc """
+Send a command or system function and wait for its outcome. There is no timeout
+here, the control process keeps it.
+""".
+-spec request(pid(), iec60870_client_request:operation(), map()) ->
+          ok | {ok, iec60870_point:received()} | {error, iec60870_client:request_error()}.
+request(Ctl, Function, Spec) ->
+    gen_server:call(Ctl, {request, Function, Spec, now_ms()}, infinity).
+
 %%%===================================================================
 %%% gen_server
 %%%===================================================================
@@ -74,12 +94,20 @@ init({Name, #{callback := {CbMod, CbArgs}, params := Params} = Config}) ->
                         orig_addr = maps:get(orig_addr, Params, 0),
                         on_activated = maps:get(on_activated, Config),
                         timeout = maps:get(interrogation_timeout, Config),
+                        command_timeout = maps:get(command_timeout, Config),
+                        params = Params,
                         cb_mod = CbMod, cb_state = CbState}};
         {error, Reason} ->
             {stop, {callback_failed, Reason}}
     end.
 
--spec handle_call(term(), gen_server:from(), #state{}) -> {reply, term(), #state{}}.
+-spec handle_call(term(), gen_server:from(), #state{}) ->
+          {reply, term(), #state{}} | {noreply, #state{}}.
+handle_call({request, Function, Spec, Since}, From, State) ->
+    case new_request(Function, Spec, Since, State) of
+        {ok, Request} -> {noreply, send_request(Request, From, State)};
+        {error, _} = Error -> {reply, Error, State}
+    end;
 handle_call(_Request, _From, State) ->
     {reply, {error, bad_request}, State}.
 
@@ -98,6 +126,11 @@ handle_cast(_Msg, State) ->
 handle_info({timeout, Timer, {interrogation, Coa}}, #state{running = Running} = State) ->
     case Running of
         #{Coa := #{timer := Timer}} -> {noreply, finish(Coa, {error, timeout}, State)};
+        _ -> {noreply, State}
+    end;
+handle_info({timeout, Timer, {request, Key}}, #state{requests = Requests} = State) ->
+    case Requests of
+        #{Key := #{timer := Timer}} -> {noreply, end_request(Key, timeout, State)};
         _ -> {noreply, State}
     end;
 handle_info(_Msg, State) ->
@@ -120,10 +153,13 @@ handle_conn(activated, Endpoint, Conn, State0) ->
     end;
 handle_conn({asdu, Asdu}, _Endpoint, _Conn, State) ->
     handle_asdu(Asdu, State);
-handle_conn({not_sent, Tag}, _Endpoint, _Conn, #state{running = Running} = State) ->
-    case [Coa || Coa := #{tag := T} <- Running, T =:= Tag] of
-        [Coa] -> finish(Coa, {error, not_sent}, State);
-        [] -> State
+handle_conn({not_sent, Tag}, _Endpoint, _Conn,
+            #state{running = Running, requests = Requests} = State) ->
+    case {[Coa || Coa := #{tag := T} <- Running, T =:= Tag],
+          [Key || Key := #{tag := T} <- Requests, T =:= Tag]} of
+        {[Coa], []} -> finish(Coa, {error, not_sent}, State);
+        {[], [Key]} -> end_request(Key, not_sent, State);
+        {[], []} -> State
     end;
 handle_conn({closed, Reason}, Endpoint, Conn, #state{active = Conn} = State) ->
     cb_event({down, Endpoint, Reason}, interrupt(State#state{active = undefined}));
@@ -157,15 +193,24 @@ handle_asdu(#asdu{type = m_ei_na_1, coa = Coa,
                   objects = [#object{value = Coi, qualifier = Qualifier}]}, State) ->
     cb_optional(end_of_init, [Coa, Qualifier#{cause => Coi}], State);
 handle_asdu(#asdu{type = Type, objects = [_ | _] = Objects, coa = Coa, cot = Cot,
-                  test = Test}, State0) ->
+                  test = Test} = Asdu, State0) ->
     case iec60870_point:interrogable(Type) orelse iec60870_point:is_counter(Type) of
         true ->
-            State = extend(Coa, Cot, State0),
+            State = extend_request(Coa, Cot, extend(Coa, Cot, State0)),
             Points = [{{Coa, O#object.ioa}, iec60870_point:from_object(Type, O)}
                       || O <- Objects],
-            cb(points, [Points, #{cot => Cot, test => Test}], State);
+            State1 = cb(points, [Points, #{cot => Cot, test => Test}], State),
+            case {Cot, Objects} of
+                {request, [#object{ioa = Ioa}]} ->
+                    answer({c_rd_na_1, Coa, Ioa}, Asdu, State1);
+                _ ->
+                    State1
+            end;
         false ->
-            State0
+            case Objects of
+                [#object{ioa = Ioa}] -> answer({Type, Coa, Ioa}, Asdu, State0);
+                _ -> State0
+            end
     end;
 handle_asdu(#asdu{}, State) ->
     State.
@@ -201,7 +246,9 @@ finish(Coa, Result, #state{running = Running0, waiting = Waiting0} = State0) ->
     end.
 
 %% Data transfer ended: nothing is carried over to the next connection.
-interrupt(#state{running = Running, waiting = Waiting} = State0) ->
+interrupt(#state{running = Running, waiting = Waiting, requests = Requests} = State00) ->
+    State0 = lists:foldl(fun(Key, Acc) -> end_request(Key, outcome_unknown, Acc) end,
+                         State00, maps:keys(Requests)),
     State = maps:fold(fun(Coa, #{qoi := Qoi, timer := Timer}, Acc) ->
                               _ = erlang:cancel_timer(Timer),
                               cb_interrogation(Coa, Qoi, {error, interrupted}, Acc)
@@ -230,6 +277,86 @@ restart_timer(Coa, #state{running = Running} = State) ->
 
 start_timer(Coa, #state{timeout = Timeout}) ->
     erlang:start_timer(Timeout, self(), {interrogation, Coa}).
+
+%%%===================================================================
+%%% Commands and system functions
+%%%===================================================================
+
+new_request(Function, Spec, Since, #state{params = Params, tag = Tag} = State) ->
+    Env = #{params => Params, timeout => State#state.command_timeout,
+            now => erlang:system_time(millisecond), tsc => Tag band 16#FFFF},
+    maybe
+        {ok, Request} ?= iec60870_client_request:new(Function, Spec, Env),
+        true ?= State#state.active =/= undefined orelse {error, not_active},
+        false ?= is_map_key(iec60870_client_request:key(Request), State#state.requests)
+            andalso {error, busy},
+        %% This process was held up by a callback. What was asked for that long
+        %% ago may not be wanted any more.
+        true ?= now_ms() - Since < iec60870_client_request:timeout(Request)
+            orelse {error, not_sent},
+        {ok, Request}
+    end.
+
+%% The first ASDU of a request, or the execute after its select.
+send_request(Request, From, #state{active = Conn, tag = Tag, requests = Requests} = State) ->
+    Key = iec60870_client_request:key(Request),
+    ok = iec60870_104_conn:send_asdu(Conn, iec60870_client_request:asdu(Request), Tag),
+    State#state{tag = Tag + 1,
+                requests = Requests#{Key => #{request => Request, from => From, tag => Tag,
+                                              timer => start_request_timer(Key, Request)}}}.
+
+answer(Key, Asdu, #state{requests = Requests} = State) ->
+    case Requests of
+        #{Key := #{request := Request, from := From, timer := Timer} = Entry} ->
+            case iec60870_client_request:reply(Request, Asdu) of
+                nomatch ->
+                    State;
+                {wait, Next} ->
+                    _ = erlang:cancel_timer(Timer),
+                    New = Entry#{request := Next, timer := start_request_timer(Key, Next)},
+                    State#state{requests = Requests#{Key := New}};
+                {send, Next} ->
+                    _ = erlang:cancel_timer(Timer),
+                    send_request(Next, From, State);
+                {done, Result} ->
+                    reply(Key, Result, State)
+            end;
+        _ ->
+            State
+    end.
+
+end_request(Key, Reason, #state{requests = Requests} = State) ->
+    #{Key := #{request := Request}} = Requests,
+    reply(Key, iec60870_client_request:result(Request, Reason), State).
+
+reply(Key, Result, #state{requests = Requests0} = State) ->
+    {#{from := From, timer := Timer}, Requests} = maps:take(Key, Requests0),
+    _ = erlang:cancel_timer(Timer),
+    ok = gen_server:reply(From, Result),
+    State#state{requests = Requests}.
+
+%% Counters that arrive show that their interrogation is still going on.
+extend_request(Coa, Cot, #state{requests = Requests} = State) ->
+    Key = {c_ci_na_1, Coa, 0},
+    case Requests of
+        #{Key := #{request := Request, timer := Timer} = Entry} ->
+            case iec60870_client_request:data_cot(Request) of
+                Cot ->
+                    _ = erlang:cancel_timer(Timer),
+                    New = Entry#{timer := start_request_timer(Key, Request)},
+                    State#state{requests = Requests#{Key := New}};
+                _ ->
+                    State
+            end;
+        _ ->
+            State
+    end.
+
+start_request_timer(Key, Request) ->
+    erlang:start_timer(iec60870_client_request:timeout(Request), self(), {request, Key}).
+
+now_ms() ->
+    erlang:monotonic_time(millisecond).
 
 %%%===================================================================
 %%% Callback module

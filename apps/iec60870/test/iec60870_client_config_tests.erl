@@ -15,6 +15,7 @@ defaults_test() ->
                         common_addresses => [1],
                         on_activated => [interrogation],
                         interrogation_timeout => 30000,
+                        command_timeout => 10000,
                         reconnect => #{min => 1000, max => 30000},
                         callback => {some_module, []}}},
                  iec60870_client_config:new(minimal())).
@@ -58,6 +59,7 @@ rejected_test_() ->
              {endpoints, [#{host => {10, 0, 0, 5}, prot => 2404}]},
              %% TLS is step 7: must not silently become plain TCP
              {transport, {tls, []}},
+             {command_timeout, 0},
              {common_addresses, []},
              {common_addresses, [1, 1]},
              {common_addresses, [70000]},

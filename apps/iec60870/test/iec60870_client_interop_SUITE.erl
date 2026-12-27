@@ -21,7 +21,8 @@
          orderly_switchover_keeps_old/1, unacked_event_replayed/1,
          conn_interrogate/1, conn_restart_keeps_sequence/1,
          conn_orderly_switchover/1, conn_outside_group_closed/1]).
--export([client_interrogates/1, client_reconnects/1, client_rejected_station/1]).
+-export([client_interrogates/1, client_reconnects/1, client_rejected_station/1, client_commands/1,
+         client_system_functions/1]).
 
 -define(IP1, {127, 0, 0, 1}).
 -define(IP2, {127, 0, 0, 2}).
@@ -36,7 +37,8 @@ all() ->
      orderly_switchover_keeps_old, unacked_event_replayed,
      conn_interrogate, conn_restart_keeps_sequence, conn_orderly_switchover,
      conn_outside_group_closed,
-     client_interrogates, client_reconnects, client_rejected_station].
+     client_interrogates, client_reconnects, client_rejected_station, client_commands,
+     client_system_functions].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(iec60870),
@@ -207,9 +209,50 @@ client_rejected_station(Config) ->
     ok = iec60870_client:interrogate(?FUNCTION_NAME, 2),
     {interrogation, 2, 20, {error, {rejected, act_con}}} = iec60870_client_test_cb:next().
 
+client_commands(Config) ->
+    Slave = active_client(?FUNCTION_NAME, Config),
+    Cmd = #{type => c_sc_na_1, coa => 1, ioa => 100, value => true},
+    ok = iec60870_client:command(?FUNCTION_NAME, Cmd),
+    _ = iec60870_interop_slave:expect(Slave, "CMD 1 100 1 execute ok"),
+    ok = iec60870_client:command(?FUNCTION_NAME, Cmd#{mode => select_and_execute,
+                                                      value => false}),
+    _ = iec60870_interop_slave:expect(Slave, "CMD 1 100 0 select ok"),
+    _ = iec60870_interop_slave:expect(Slave, "CMD 1 100 0 execute ok"),
+    {error, {rejected, unknown_ioa}} =
+        iec60870_client:command(?FUNCTION_NAME, Cmd#{ioa => 999}),
+    {error, {select_failed, {rejected, unknown_ioa}}} =
+        iec60870_client:command(?FUNCTION_NAME, Cmd#{ioa => 999, mode => select_and_execute}),
+    %% a type the slave does not handle
+    {error, {rejected, unknown_type_id}} =
+        iec60870_client:command(?FUNCTION_NAME, Cmd#{type => c_dc_na_1, value => 2}).
+
+client_system_functions(Config) ->
+    Slave = active_client(?FUNCTION_NAME, Config),
+    ok = iec60870_client:counter_interrogate(?FUNCTION_NAME, 1),
+    _ = iec60870_interop_slave:expect(Slave, "CI 1 5"),
+    {points, [{{1, 300}, #{value := 42}}], #{cot := interrogated_counter}} =
+        iec60870_client_test_cb:next(),
+    {ok, #{type := m_me_nc_1, value := 3.5}} = iec60870_client:read(?FUNCTION_NAME, 1, 200),
+    {error, {rejected, unknown_ioa}} = iec60870_client:read(?FUNCTION_NAME, 1, 201),
+    ok = iec60870_client:clock_sync(?FUNCTION_NAME, 1),
+    _ = iec60870_interop_slave:expect(Slave, "CLOCK 1"),
+    ok = iec60870_client:test(?FUNCTION_NAME, 1),
+    ok = iec60870_client:set_parameter(?FUNCTION_NAME,
+                                       #{type => p_me_nc_1, coa => 1, ioa => 200,
+                                         value => 1.5, kind => threshold_value}),
+    _ = iec60870_interop_slave:expect(Slave, "PARAM 1 200 1.5").
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
+
+%% A slave, and a client that has interrogated it.
+active_client(Name, Config) ->
+    Slave = start_slave(Config),
+    ok = start_client(Name, iec60870_interop_slave:port(Slave)),
+    ok = iec60870_client_test_cb:activated(),
+    _ = iec60870_client_test_cb:interrogated(1),
+    Slave.
 
 start_client(Name, Port) ->
     {ok, _} = iec60870:start_client(
