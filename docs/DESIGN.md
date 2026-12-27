@@ -155,8 +155,11 @@ The table describes the controlled role (`start_link/3`, called by ranch).
 - An S-frame is still evaluated in `connected`, for a command acknowledged only
   after STOPDT_CON.
 - STARTDT_ACT / STOPDT_ACT from the peer, and confirmations nobody asked for,
-  are ignored. (Not checked against the text of the standard. lib60870's client
-  answers a STARTDT_ACT and becomes active, which would bypass the owner.)
+  are ignored: starting and stopping is a mechanism of the controlling station
+  (IEC 60870-5-104, 5.3). lib60870's client answers a STARTDT_ACT and becomes
+  active, which would bypass the owner.
+- 5.3 allows commands before STARTDT_CON arrives. We do not use that: a command
+  sent then is reported as `not_sent`, since the connection may never start.
 - Nothing is kept for a later activation: an ASDU that cannot be sent in the
   current one comes back as `{not_sent, Tag}`. Only the `k` window makes it
   wait, and when the outbox is full the new ASDU is refused, not the oldest
