@@ -26,6 +26,7 @@ groups by peer address identifies the client by it.
                     common_addresses := [0..65534, ...],
                     on_activated := [interrogation],
                     interrogation_timeout := pos_integer(),
+                    command_timeout := pos_integer(),
                     reconnect := #{min := pos_integer(), max := pos_integer()},
                     callback := {module(), term()}}.
 
@@ -34,7 +35,7 @@ groups by peer address identifies the client by it.
                 | {bad_value, Key :: atom(), Value :: term()}.
 
 -define(KEYS, [name, endpoints, transport, params, common_addresses, on_activated,
-               interrogation_timeout, reconnect, callback]).
+               interrogation_timeout, command_timeout, reconnect, callback]).
 -define(PARAMS, [k, w, t0, t1, t2, t3, max_outbox, cot_size, coa_size, ioa_size,
                  orig_addr]).
 -define(IS_POS(N), (is_integer(N) andalso N > 0)).
@@ -56,7 +57,10 @@ new(Config) when is_map(Config) ->
                                    fun on_activated/1),
         {ok, Timeout} ?= check(interrogation_timeout,
                                maps:get(interrogation_timeout, Config, 30000),
-                               fun(V) when ?IS_POS(V) -> {ok, V}; (_) -> error end),
+                               fun timeout/1),
+        {ok, CommandTimeout} ?= check(command_timeout,
+                                      maps:get(command_timeout, Config, 10000),
+                                      fun timeout/1),
         {ok, Reconnect} ?= check(reconnect, maps:get(reconnect, Config, #{}),
                                  fun reconnect/1),
         {ok, Callback0} ?= required(callback, Config),
@@ -66,6 +70,7 @@ new(Config) when is_map(Config) ->
         {ok, #{endpoint => Endpoint, transport_opts => TransportOpts,
                params => Params, common_addresses => Coas,
                on_activated => OnActivated, interrogation_timeout => Timeout,
+               command_timeout => CommandTimeout,
                reconnect => Reconnect, callback => Callback}}
     end.
 
@@ -139,6 +144,9 @@ addresses(_, _) ->
 on_activated([]) -> {ok, []};
 on_activated([interrogation]) -> {ok, [interrogation]};
 on_activated(_) -> error.
+
+timeout(V) when ?IS_POS(V) -> {ok, V};
+timeout(_) -> error.
 
 reconnect(Limits0) when is_map(Limits0) ->
     #{min := Min, max := Max} = Limits = maps:merge(#{min => 1000, max => 30000}, Limits0),

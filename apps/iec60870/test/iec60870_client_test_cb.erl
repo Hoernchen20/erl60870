@@ -15,6 +15,17 @@ init(Test) when is_pid(Test) ->
 
 points([{{_, 666}, _} | _], _Info, _Test) ->
     error(told_to_crash);
+%% Block until told to go on.
+points([{{_, 667}, _} | _], _Info, Test) ->
+    {ok, Test} = report({held, self()}, Test),
+    receive go_on -> {ok, Test} end;
+%% Use the client from its own callback.
+points([{{_, 668}, _} | _], _Info, Test) ->
+    [Name] = [Name || {Name, _} <- iec60870:which_clients()],
+    Result = try iec60870_client:test(Name, 1)
+             catch exit:{Reason, _} -> {exit, Reason}
+             end,
+    report({called, Result}, Test);
 points(Points, Info, Test) ->
     report({points, Points, Info}, Test).
 

@@ -6,8 +6,8 @@ and -104 — both name the same ASDU on the wire — so one table covers both.
 
 Current status, in one line: a 104 **server** implements the full v1 type set
 below end to end (see [docs/DESIGN.md](DESIGN.md) section 10 for the encoding
-decisions behind it). The 104 **client** is in development: it receives the
-same monitor types and interrogates the station, but sends no commands yet
+decisions behind it). The 104 **client** is in development: it supports the
+same types, but so far only one endpoint and no TLS
 ([docs/DESIGN.md](DESIGN.md) section 14). **101** is not implemented yet
 — see the [README roadmap](../README.md#roadmap) — and will reuse the same ASDU
 codec (`iec60870_asdu`, `iec60870_type`).
@@ -55,12 +55,12 @@ Legend: ✅ supported · — not yet implemented
 
 | ID | Name | Description | 104 server | 104 client | 101 |
 |---:|------|--------------|:---:|:---:|:---:|
-| 45 | C_SC_NA_1 | Single command | ✅ | — | — |
-| 46 | C_DC_NA_1 | Double command | ✅ | — | — |
-| 47 | C_RC_NA_1 | Regulating step command | ✅ | — | — |
-| 48 | C_SE_NA_1 | Set point command, normalized value | ✅ | — | — |
-| 49 | C_SE_NB_1 | Set point command, scaled value | ✅ | — | — |
-| 50 | C_SE_NC_1 | Set point command, short floating point value | ✅ | — | — |
+| 45 | C_SC_NA_1 | Single command | ✅ | ✅ | — |
+| 46 | C_DC_NA_1 | Double command | ✅ | ✅ | — |
+| 47 | C_RC_NA_1 | Regulating step command | ✅ | ✅ | — |
+| 48 | C_SE_NA_1 | Set point command, normalized value | ✅ | ✅ | — |
+| 49 | C_SE_NB_1 | Set point command, scaled value | ✅ | ✅ | — |
+| 50 | C_SE_NC_1 | Set point command, short floating point value | ✅ | ✅ | — |
 | 51 | C_BO_NA_1 | Bitstring of 32 bit | — | — | — |
 | 58 | C_SC_TA_1 | Single command with time tag CP56Time2a | — | — | — |
 | 59 | C_DC_TA_1 | Double command with time tag CP56Time2a | — | — | — |
@@ -76,29 +76,30 @@ Legend: ✅ supported · — not yet implemented
 |---:|------|--------------|:---:|:---:|:---:|
 | 70  | M_EI_NA_1 | End of initialization | ✅ | ✅ | — |
 | 100 | C_IC_NA_1 | Interrogation command | ✅ | ✅ | — |
-| 101 | C_CI_NA_1 | Counter interrogation command | ✅ | — | — |
-| 102 | C_RD_NA_1 | Read command | ✅ | — | — |
-| 103 | C_CS_NA_1 | Clock synchronization command | ✅ | — | — |
+| 101 | C_CI_NA_1 | Counter interrogation command | ✅ | ✅ | — |
+| 102 | C_RD_NA_1 | Read command | ✅ | ✅ | — |
+| 103 | C_CS_NA_1 | Clock synchronization command | ✅ | ✅ | — |
 | 104 | C_TS_NA_1 | Test command | — | — | — |
 | 105 | C_RP_NA_1 | Reset process command | — | — | — |
 | 106 | C_CD_NA_1 | Delay acquisition command | — | — | — |
-| 107 | C_TS_TA_1 | Test command with time tag CP56Time2a | ✅ | — | — |
+| 107 | C_TS_TA_1 | Test command with time tag CP56Time2a | ✅ | ✅ | — |
 
 ## Parameter in control direction
 
 | ID | Name | Description | 104 server | 104 client | 101 |
 |---:|------|--------------|:---:|:---:|:---:|
-| 110 | P_ME_NA_1 | Parameter of measured value, normalized value | ✅ | — | — |
-| 111 | P_ME_NB_1 | Parameter of measured value, scaled value | ✅ | — | — |
-| 112 | P_ME_NC_1 | Parameter of measured value, short floating point value | ✅ | — | — |
-| 113 | P_AC_NA_1 | Parameter activation | ✅ | — | — |
+| 110 | P_ME_NA_1 | Parameter of measured value, normalized value | ✅ | ✅ | — |
+| 111 | P_ME_NB_1 | Parameter of measured value, scaled value | ✅ | ✅ | — |
+| 112 | P_ME_NC_1 | Parameter of measured value, short floating point value | ✅ | ✅ | — |
+| 113 | P_AC_NA_1 | Parameter activation | ✅ | ✅ | — |
 
 ## Short floating point values
 
 NaN and infinity are supported in types 13, 36, 50 and 112, as the values
 `nan`, `infinity` and `neg_infinity`. The 104 server can send them as measured
 values; it rejects set point commands (50) and parameters (112) that contain
-them with a negative `act_con`. See [docs/DESIGN.md](DESIGN.md) section 10.
+them with a negative `act_con`, and the 104 client refuses to send them. See
+[docs/DESIGN.md](DESIGN.md) section 10.
 
 ## File transfer
 

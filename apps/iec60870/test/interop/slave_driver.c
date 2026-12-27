@@ -18,10 +18,14 @@
  *   GI <ca> <qoi>
  *   CLOCK <ca>
  *   CMD <ca> <ioa> <0|1> select|execute ok|rejected
+ *   CI <ca> <qcc>
+ *   PARAM <ca> <ioa> <value>
  *
- * Data at CA 1: IOA 100 = M_SP_NA_1 true, IOA 200 = M_ME_NC_1 3.5. Single
- * commands: IOA 100 accepts select and execute, every other IOA is rejected
- * with "unknown information object address".
+ * Data at CA 1: IOA 100 = M_SP_NA_1 true, IOA 200 = M_ME_NC_1 3.5, IOA 300 =
+ * M_IT_NA_1 42 (counter interrogation only). Single commands: IOA 100 accepts
+ * select and execute, every other IOA is rejected with "unknown information
+ * object address". Every P_ME_NC_1 is confirmed. The library itself answers
+ * test commands.
  */
 
 #include "cs104_slave.h"
@@ -91,6 +95,43 @@ interrogationHandler(void* parameter, IMasterConnection con, CS101_ASDU asdu, ui
 }
 
 static bool
+counterHandler(void* parameter, IMasterConnection con, CS101_ASDU asdu, QualifierOfCIC qcc)
+{
+    (void) parameter;
+    bool ok = CS101_ASDU_getCA(asdu) == CA;
+
+    printf("CI %d %d\n", CS101_ASDU_getCA(asdu), qcc);
+    IMasterConnection_sendACT_CON(con, asdu, !ok);
+
+    if (ok) {
+        struct sBinaryCounterReading bcr;
+        BinaryCounterReading_create(&bcr, 42, 1, false, false, false);
+        sendObject(con, CS101_COT_REQUESTED_BY_GENERAL_COUNTER, (InformationObject)
+                   IntegratedTotals_create(NULL, 300, &bcr));
+        IMasterConnection_sendACT_TERM(con, asdu);
+    }
+
+    return true;
+}
+
+static bool
+readHandler(void* parameter, IMasterConnection con, CS101_ASDU asdu, int ioa)
+{
+    (void) parameter;
+
+    if (CS101_ASDU_getCA(asdu) == CA && ioa == 200) {
+        sendObject(con, CS101_COT_REQUEST, (InformationObject)
+                   MeasuredValueShort_create(NULL, 200, 3.5f, IEC60870_QUALITY_GOOD));
+    } else {
+        CS101_ASDU_setCOT(asdu, CS101_COT_UNKNOWN_IOA);
+        CS101_ASDU_setNegative(asdu, true);
+        IMasterConnection_sendASDU(con, asdu);
+    }
+
+    return true;
+}
+
+static bool
 clockSyncHandler(void* parameter, IMasterConnection con, CS101_ASDU asdu, CP56Time2a newTime)
 {
     (void) parameter;
@@ -104,6 +145,19 @@ static bool
 asduHandler(void* parameter, IMasterConnection con, CS101_ASDU asdu)
 {
     (void) parameter;
+
+    if (CS101_ASDU_getTypeID(asdu) == P_ME_NC_1 &&
+        CS101_ASDU_getCOT(asdu) == CS101_COT_ACTIVATION) {
+        InformationObject par = CS101_ASDU_getElement(asdu, 0);
+        if (par == NULL)
+            return false;
+        printf("PARAM %d %d %.1f\n", CS101_ASDU_getCA(asdu),
+               InformationObject_getObjectAddress(par),
+               ParameterFloatValue_getValue((ParameterFloatValue) par));
+        InformationObject_destroy(par);
+        IMasterConnection_sendACT_CON(con, asdu, false);
+        return true;
+    }
 
     if (CS101_ASDU_getTypeID(asdu) != C_SC_NA_1 ||
         CS101_ASDU_getCOT(asdu) != CS101_COT_ACTIVATION)
@@ -172,6 +226,8 @@ main(int argc, char** argv)
 
     CS104_Slave_setConnectionEventHandler(g_slave, connectionEventHandler, NULL);
     CS104_Slave_setInterrogationHandler(g_slave, interrogationHandler, NULL);
+    CS104_Slave_setCounterInterrogationHandler(g_slave, counterHandler, NULL);
+    CS104_Slave_setReadHandler(g_slave, readHandler, NULL);
     CS104_Slave_setClockSyncHandler(g_slave, clockSyncHandler, NULL);
     CS104_Slave_setASDUHandler(g_slave, asduHandler, NULL);
 

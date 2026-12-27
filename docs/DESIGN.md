@@ -54,7 +54,9 @@ apps/iec60870/
       iec60870_client_sup.erl
       iec60870_client_conn_sup.erl
       iec60870_client_group.erl  gen_statem: opens the connection, STARTDT, reconnects
-      iec60870_client_ctl.erl    gen_server: callback state, interrogation
+      iec60870_client_ctl.erl    gen_server: callback state, interrogation, requests
+      iec60870_client_request.erl client: commands and system functions: what to
+                                 send, what the answers mean (pure)
       iec60870_endpoint.erl      client: which connection to start, backoff (pure)
       iec60870_rgroup_sup.erl
       iec60870_rgroup.erl        gen_statem: active-conn arbitration + event buffer
@@ -795,9 +797,9 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 to 4 exist: a client with one endpoint over plain TCP. What is said
-about several endpoints, commands and nodes is the agreed plan, not a
-description of code.
+Steps 1 to 5 exist: a client with one endpoint over plain TCP, with commands
+and system functions. What is said about several endpoints and nodes is the
+agreed plan, not a description of code.
 
 ### Topology
 
@@ -855,6 +857,45 @@ and a server may share a name.
   match the answers.
 - ASDUs with the test bit are passed on with `test => true`.
 
+### Commands and system functions
+
+`command/2`, `counter_interrogate/2,3`, `read/3`, `clock_sync/2,3`, `test/2`,
+`set_parameter/2` and `activate_parameter/2` block the caller until the outcome
+is known. The control process goes on meanwhile and keeps the timeout
+(`command_timeout`, 10 s for each answer; per call with `timeout`).
+
+- **Checked before sending**, unknown keys included: an ASDU that cannot be
+  encoded would crash the connection, and a mistake in a command must not be
+  corrected silently. A number too large for a short float is refused, as the
+  encoder would make it infinity; so are NaN and infinity themselves, and the
+  codes 0 and 3 of a double or step command.
+- **Modes of a command:** `execute`, `select`, `cancel` (deactivation of a
+  select) and `select_and_execute`. The plan had only `select`; it could be read
+  as "the whole sequence" as well as "only the select", and the wrong guess
+  operates a switch. If the select fails, the error is `{select_failed, _}` and
+  no execute is sent.
+- **Errors tell whether it may have been executed.** `not_active`, `busy`,
+  `not_sent`, `{rejected, _}` and `{select_failed, _}`: no. `timeout`,
+  `not_terminated`, `outcome_unknown` and `failed`: not known.
+- **What completes it:** commands and counter interrogation end with `act_term`,
+  or with `act_con` if `until => confirmed`, for stations that send no
+  termination. Clock synchronisation, test, parameters and selects end with
+  `act_con`, a read with the point. That parameters have no termination is from
+  memory of IEC 60870-5-101, not checked; our own server sends one (section 7),
+  which the client ignores.
+- **One request per type, common address and object address**; a second one is
+  refused with `busy`. It does not wait, unlike an interrogation: a command must
+  not run at a time its sender did not expect. For the same reason one that sat
+  in the mailbox of the control process for its whole timeout, behind a slow
+  callback, is not sent any more.
+- **Accepted limitation:** a command that has timed out may still wait for the
+  `k` window in the connection, and is then sent. And a late answer to a timed
+  out command confirms an identical one sent after it.
+- The point a read returns also goes to `points/3`, before the call returns.
+- Calls from a callback exit with `calling_self`: the answer is received by the
+  same process.
+- The global common address is refused here too, also for clock synchronisation.
+
 ### Rules
 
 - One connection of the group is started; the others stay in STOPDT and are
@@ -902,7 +943,10 @@ and a server may share a name.
    interrogation. `iec60870_client_SUITE` runs it against our own server and a
    raw station, the `client_*` cases of `iec60870_client_interop_SUITE` against
    lib60870.
-5. Commands and system functions.
+5. **Commands and system functions (done):** `iec60870_client_request` (eunit
+   with byte vectors), the cases in `iec60870_client_SUITE` against our server
+   (`iec60870_client_test_station` as its callback) and a raw station, and
+   `client_commands` / `client_system_functions` against lib60870.
 6. Several endpoints on one node: failover and planned switch.
 7. TLS client defaults.
 8. `set_role/2`, tested with two nodes.
