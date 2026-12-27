@@ -740,5 +740,69 @@ the peer certificate.
    `gen_tcp:recv` timeout (line ~614) is tight enough to occasionally lose
    the race under load.
 
-Then: **client** (reuses ASDU + APCI + a group-less connection). Then: **101**
-(new link layer, same ASDU layer).
+Then: **client** (section 14). Then: **101** (new link layer, same ASDU
+layer).
+
+## 14. 104 client (in progress)
+
+Only the test harness (step 1) exists; the rest of this section is the agreed
+plan, not a description of code.
+
+### Topology
+
+The main case is a redundant control centre: **one server address, two client
+addresses**, both in one redundancy group on the server. Usually each client
+address is a different Erlang node; two source addresses on one node work the
+same way. The server matches its group by peer address, so a client endpoint
+has a local address as well as the remote one.
+
+### Structure
+
+```
+iec60870_client_sup            per client, rest_for_one
+├── iec60870_client_conn_sup   temporary children, one per open connection
+├── iec60870_client_group      gen_statem: endpoints, reconnects, which one is started
+└── iec60870_client_ctl        gen_server: callback module, commands, interrogation
+```
+
+`iec60870_104_conn` gains a controlling role (connect with t0, send
+STARTDT / STOPDT under t1) rather than a second module: sequence numbers, the
+k / w window and t1-t3 are the same on both sides.
+
+### Rules
+
+- One connection of the group is started; the others stay in STOPDT and are
+  supervised with TESTFR.
+- When the started connection fails, STARTDT goes to a healthy standby at
+  once. A planned switch is STOPDT, wait for the confirmation, then STARTDT:
+  lib60870 closes the old connection on a STARTDT without it. No automatic
+  failback.
+- Every activation is followed by a station interrogation. The group's replay
+  covers buffered events only, and the server's buffer is bounded. Replayed
+  duplicates are passed on to the application.
+- Commands are never queued for a later connection or repeated: without a
+  started connection they fail with `not_active`, and if the connection is
+  lost while one is outstanding, with `outcome_unknown`.
+- Across nodes, every node connects and only the leader sends STARTDT. The
+  library offers the switch (`role => active | standby`, `set_role/2`);
+  electing the leader is the application's job.
+- Accepted limitation: an I-frame may be acknowledged before the callback has
+  processed it, so a node crash can lose those events.
+
+### Steps
+
+1. **Test harness (done):** `iec60870_interop_lib` (lib60870 build, shared by
+   both interop suites), `interop/slave_driver.c` + `iec60870_interop_slave`
+   (lib60870's CS104 slave, one server with configurable groups),
+   `iec60870_test_proxy` (cuts or silently freezes a link).
+   `iec60870_client_interop_SUITE` plays the client with raw frames until
+   there is one.
+2. Controlling role in `iec60870_104_conn`.
+3. Pure logic: `#object{}` -> point map, command matching, endpoint choice.
+4. Client with one endpoint: supervision, API, callbacks, reconnect,
+   interrogation.
+5. Commands and system functions.
+6. Several endpoints on one node: failover and planned switch.
+7. TLS client defaults.
+8. `set_role/2`, tested with two nodes.
+9. User documentation and an example.
