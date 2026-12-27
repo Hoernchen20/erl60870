@@ -20,6 +20,42 @@ prop_roundtrip() ->
                    {ok, Asdu, <<>>} =:= iec60870_asdu:decode(Bin, Opts))
             end).
 
+%% The client's point map loses nothing the server side can send, and no time
+%% tag that decodes makes it crash.
+from_object_test_() ->
+    {timeout, 120,
+     ?_assert(proper:quickcheck(prop_from_object(),
+                                [{numtests, 1000}, {to_file, user}]))}.
+
+prop_from_object() ->
+    ?FORALL({Type, Obj0}, ?LET(T, oneof(point_types()), {T, obj_gen(T)}),
+            begin
+                Obj = Obj0#object{ioa = 1},
+                Point = iec60870_point:from_object(Type, Obj),
+                Back = iec60870_point:to_object(Type, 1, Point),
+                same_content(Obj, Back) andalso same_time(Obj, Point, Back)
+            end).
+
+same_content(#object{value = V, qualifier = Ql, quality = Q1},
+             #object{value = V, qualifier = Ql, quality = Q2}) ->
+    lists:sort(Q1) =:= lists:sort(Q2);
+same_content(_, _) ->
+    false.
+
+same_time(#object{timestamp = undefined}, #{ts := undefined, ts_flags := []}, _Back) ->
+    true;
+same_time(_Obj, #{ts := undefined, ts_flags := Flags}, _Back) ->
+    lists:member(invalid, Flags);
+same_time(#object{timestamp = T}, #{ts_flags := Flags}, #object{timestamp = B}) ->
+    B#cp56{day_of_week = 0} =:= T#cp56{day_of_week = 0, summer_time = false,
+                                       invalid = false}
+        andalso lists:member(invalid, Flags) =:= T#cp56.invalid
+        andalso lists:member(summer_time, Flags) =:= T#cp56.summer_time.
+
+point_types() ->
+    [T || T <- all_types(),
+          iec60870_point:interrogable(T) orelse iec60870_point:is_counter(T)].
+
 %%%===================================================================
 %%% ASDU generator
 %%%===================================================================

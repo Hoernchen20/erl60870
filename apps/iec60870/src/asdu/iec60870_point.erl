@@ -21,17 +21,18 @@ see `is_counter/1`) `group` instead means the counter interrogation group
 point since a point has exactly one type.
 
 This module normalises such a map (`spec_to_point/1`) and turns a stored
-point into the `#object{}` the codec consumes (`to_object/3`). It is
+point into the `#object{}` the codec consumes (`to_object/3`). For a client,
+`from_object/2` goes the other way. It is
 transport-free and lives in `src/asdu/` with the rest of the application
 layer.
 """.
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
--export([spec_to_point/1, to_object/3, is_timestamped/1, untimed/1,
+-export([spec_to_point/1, to_object/3, from_object/2, is_timestamped/1, untimed/1,
          interrogable/1, is_counter/1]).
 
--export_type([point/0, group/0]).
+-export_type([point/0, received/0, group/0]).
 
 -type group() :: 1..16 | undefined.
 
@@ -46,6 +47,24 @@ points compare equal; `qualifier` carries the type-specific extras
                    ts := non_neg_integer() | undefined,
                    group := group(),
                    qualifier => term()}.
+
+-doc """
+A monitored point as received from a controlled station. The fields shared with
+`t:point/0` mean the same; there is no `group`, which the station does not tell.
+
+`ts` is `undefined` for a type without time tag, and for a time tag that is not
+an existing date (then `ts_flags` contains `invalid`). It is the station's clock
+reading taken as UTC; a station that runs on local time needs correcting by the
+application. `ts_flags` are the flags of the time tag: `invalid` (IV, the
+station does not trust its clock) and `summer_time` (SU). `invalid` in
+`quality` is about the value instead.
+""".
+-type received() :: #{type := iec60870_asdu:type_name(),
+                      value := term(),
+                      quality := [iec60870_asdu:quality_flag()],
+                      ts := integer() | undefined,
+                      ts_flags := [invalid | summer_time],
+                      qualifier => term()}.
 
 %%%===================================================================
 %%% Normalisation
@@ -106,6 +125,34 @@ timestamp(undefined) ->
     iec60870_cp56:from_timestamp(erlang:system_time(millisecond));
 timestamp(Millis) when is_integer(Millis) ->
     iec60870_cp56:from_timestamp(Millis).
+
+%%%===================================================================
+%%% #object{} -> point
+%%%===================================================================
+
+-doc """
+Turn a decoded information object of a monitored type into the map a client
+application sees. The address is left to the caller.
+""".
+-spec from_object(iec60870_asdu:type_name(), #object{}) -> received().
+from_object(Type, #object{value = Value, quality = Quality, timestamp = Time,
+                          qualifier = Qualifier}) ->
+    {Ts, TsFlags} = received_time(Time),
+    Point = #{type => Type, value => Value, quality => lists:usort(Quality),
+              ts => Ts, ts_flags => TsFlags},
+    case Qualifier of
+        undefined -> Point;
+        _ -> Point#{qualifier => Qualifier}
+    end.
+
+received_time(undefined) ->
+    {undefined, []};
+received_time(#cp56{invalid = Invalid, summer_time = Summer} = Time) ->
+    SummerFlag = [summer_time || Summer],
+    case iec60870_cp56:is_date(Time) of
+        true -> {iec60870_cp56:to_timestamp(Time), [invalid || Invalid] ++ SummerFlag};
+        false -> {undefined, [invalid | SummerFlag]}
+    end.
 
 %%%===================================================================
 %%% Type predicates

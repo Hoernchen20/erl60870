@@ -59,6 +59,73 @@ to_object_step_position_carries_transient_test() ->
                  iec60870_point:to_object(m_st_na_1, 2, P)).
 
 %%%===================================================================
+%%% from_object
+%%%===================================================================
+
+from_object_plain_test() ->
+    ?assertEqual(#{type => m_sp_na_1, value => true, quality => [],
+                   ts => undefined, ts_flags => []},
+                 iec60870_point:from_object(m_sp_na_1, #object{ioa = 7, value = true})).
+
+%% Sorted as in a stored point; the codec yields wire order.
+from_object_sorts_quality_test() ->
+    P = iec60870_point:from_object(
+          m_me_nc_1, #object{ioa = 1, value = 1.5,
+                             quality = [overflow, blocked, not_topical, invalid]}),
+    ?assertEqual([blocked, invalid, not_topical, overflow], maps:get(quality, P)).
+
+from_object_qualifier_test() ->
+    Step = #object{ioa = 1, value = -5, qualifier = #{transient => true}},
+    ?assertMatch(#{value := -5, qualifier := #{transient := true}},
+                 iec60870_point:from_object(m_st_na_1, Step)),
+    Bcr = #{sequence => 3, carry => true, adjusted => false},
+    ?assertMatch(#{value := 42, qualifier := Bcr},
+                 iec60870_point:from_object(m_it_na_1,
+                                            #object{ioa = 1, value = 42, qualifier = Bcr})).
+
+%% 2024-02-29 12:34:56.789 from its octets, so not checked against our encoder.
+from_object_time_test() ->
+    ?assertEqual({1_709_210_096_789, []}, received_time(<<56789:16/little, 34, 12, 29, 2, 24>>)),
+    %% day of week is informative
+    ?assertEqual({1_709_210_096_789, []},
+                 received_time(<<56789:16/little, 34, 12, (4 bsl 5 + 29), 2, 24>>)).
+
+%% IV and SU are passed on; the time is the station's clock reading as sent.
+from_object_time_flags_test() ->
+    Ts = 1_709_210_096_789,
+    ?assertEqual({Ts, [invalid]},
+                 received_time(<<56789:16/little, (16#80 + 34), 12, 29, 2, 24>>)),
+    ?assertEqual({Ts, [summer_time]},
+                 received_time(<<56789:16/little, 34, (16#80 + 12), 29, 2, 24>>)),
+    ?assertEqual({Ts, [invalid, summer_time]},
+                 received_time(<<56789:16/little, (16#80 + 34), (16#80 + 12), 29, 2, 24>>)).
+
+%% A station whose clock was never set may send anything, IV set or not.
+from_object_impossible_time_test_() ->
+    [{Title, ?_assertEqual({undefined, [invalid]}, received_time(Bin))}
+     || {Title, Bin} <- [{"all zero", <<0:56>>},
+                         {"all zero, IV", <<0, 0, 16#80, 0, 0, 0, 0>>},
+                         {"30 February", <<0:16, 0, 0, 30, 2, 24>>},
+                         {"month 13", <<0:16, 0, 0, 1, 13, 24>>},
+                         {"year 100", <<0:16, 0, 0, 1, 1, 100>>},
+                         {"hour 24", <<0:16, 0, 24, 1, 1, 24>>},
+                         {"minute 60", <<0:16, 60, 0, 1, 1, 24>>},
+                         {"60000 ms", <<60000:16/little, 0, 0, 1, 1, 24>>}]].
+
+%% A received point can be written to a server's data model as it is.
+from_object_is_a_point_spec_test() ->
+    P = iec60870_point:from_object(m_st_na_1, #object{ioa = 1, value = 3,
+                                                      qualifier = #{transient => true}}),
+    ?assertMatch(#{type := m_st_na_1, value := 3, qualifier := #{transient := true}},
+                 iec60870_point:spec_to_point(P)).
+
+received_time(Cp56) ->
+    Bin = <<30, 1, 3, 0, 1:16/little, 7:24/little, 1, Cp56/binary>>,
+    {ok, #asdu{type = Type, objects = [Obj]}, <<>>} = iec60870_asdu:decode(Bin),
+    #{ts := Ts, ts_flags := Flags} = iec60870_point:from_object(Type, Obj),
+    {Ts, Flags}.
+
+%%%===================================================================
 %%% predicates
 %%%===================================================================
 

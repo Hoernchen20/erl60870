@@ -48,7 +48,8 @@ apps/iec60870/
       iec60870_server.erl        user-facing server API + behaviour definition
       iec60870_server_sup.erl
       iec60870_server_ctl.erl    gen_server: config, callback state, command router
-      iec60870_command.erl       command decode/match/mirror (pure)
+      iec60870_command.erl       command decode/match/mirror, reply matching (pure)
+      iec60870_endpoint.erl      client: which connection to start (pure)
       iec60870_rgroup_sup.erl
       iec60870_rgroup.erl        gen_statem: active-conn arbitration + event buffer
       iec60870_registry.erl      gen_server: instance name -> pid (also {via,_,_});
@@ -774,7 +775,7 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 and 2 exist; the rest of this section is the agreed plan, not a
+Steps 1 to 3 exist; the rest of this section is the agreed plan, not a
 description of code.
 
 ### Topology
@@ -829,7 +830,19 @@ k / w window and t1-t3 are the same on both sides.
 2. **Controlling role in `iec60870_104_conn` (done):**
    `iec60870_104_conn_client_SUITE` plays the server with raw frames; the
    `conn_*` cases of `iec60870_client_interop_SUITE` run against lib60870.
-3. Pure logic: `#object{}` -> point map, command matching, endpoint choice.
+3. **Pure logic (done):** what the client processes will call; nothing uses it
+   yet.
+   - `iec60870_point:from_object/2`: `#object{}` -> point map. An impossible
+     time tag (a clock never set often sends zeroes) gives `ts => undefined`
+     with `invalid` in `ts_flags`, not a crash.
+   - `iec60870_command:reply/2`: whether an ASDU answers a request, and how. The
+     mirrored object is compared as encoded, so a late reply to an earlier,
+     different command does not confirm a new one. An identical earlier command
+     cannot be told apart. Requests to the global common address are not
+     matched yet.
+   - `iec60870_endpoint:choose/3`: the next healthy endpoint after the last one
+     tried, so a station that accepts connections but never confirms STARTDT
+     does not block failover.
 4. Client with one endpoint: supervision, API, callbacks, reconnect,
    interrogation.
 5. Commands and system functions.
