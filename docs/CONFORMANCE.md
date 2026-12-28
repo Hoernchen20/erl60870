@@ -7,7 +7,7 @@ and -104 — both name the same ASDU on the wire — so one table covers both.
 Current status, in one line: a 104 **server** implements the full v1 type set
 below end to end (see [docs/DESIGN.md](DESIGN.md) section 10 for the encoding
 decisions behind it). The 104 **client** is in development: it supports the
-same types, but so far only one endpoint and no TLS
+same types, but so far no TLS
 ([docs/DESIGN.md](DESIGN.md) section 14). **101** is not implemented yet
 — see the [README roadmap](../README.md#roadmap) — and will reuse the same ASDU
 codec (`iec60870_asdu`, `iec60870_type`).

@@ -6,7 +6,7 @@ found only while connecting would look like a station that cannot be reached,
 retried for ever.
 """.
 
--export([new/1, is_station_address/2]).
+-export([new/1, endpoint/1, is_station_address/2]).
 
 -export_type([config/0, endpoint/0, reason/0]).
 
@@ -20,7 +20,7 @@ groups by peer address identifies the client by it.
                       local_ip => inet:ip_address()}.
 
 -doc "A checked configuration. The keys are explained in `m:iec60870_client`.".
--type config() :: #{endpoint := endpoint(),
+-type config() :: #{endpoints := [endpoint(), ...],
                     transport_opts := [term()],
                     params := map(),
                     common_addresses := [0..65534, ...],
@@ -45,7 +45,7 @@ new(Config) when is_map(Config) ->
     maybe
         ok ?= known(maps:keys(Config)),
         {ok, Endpoints} ?= required(endpoints, Config),
-        {ok, Endpoint} ?= check(endpoints, Endpoints, fun endpoint/1),
+        {ok, Checked} ?= check(endpoints, Endpoints, fun endpoints/1),
         {ok, TransportOpts} ?= check(transport, maps:get(transport, Config, tcp),
                                      fun transport/1),
         {ok, Params} ?= check(params, maps:get(params, Config, #{}), fun params/1),
@@ -67,12 +67,25 @@ new(Config) when is_map(Config) ->
         {ok, Callback} ?= check(callback, Callback0,
                                 fun({M, _} = V) when is_atom(M) -> {ok, V};
                                    (_) -> error end),
-        {ok, #{endpoint => Endpoint, transport_opts => TransportOpts,
+        {ok, #{endpoints => Checked, transport_opts => TransportOpts,
                params => Params, common_addresses => Coas,
                on_activated => OnActivated, interrogation_timeout => Timeout,
                command_timeout => CommandTimeout,
                reconnect => Reconnect, callback => Callback}}
     end.
+
+-doc "Check one endpoint and fill in its default port.".
+-spec endpoint(term()) -> {ok, endpoint()} | error.
+endpoint(#{host := Host} = Endpoint0) ->
+    Endpoint = maps:merge(#{port => 2404}, Endpoint0),
+    Port = maps:get(port, Endpoint),
+    ok_if(maps:keys(Endpoint) -- [host, port, local_ip] =:= []
+          andalso is_host(Host)
+          andalso ?IS_POS(Port) andalso Port =< 65535
+          andalso inet:is_ip_address(maps:get(local_ip, Endpoint, {0, 0, 0, 0})),
+          Endpoint);
+endpoint(_) ->
+    error.
 
 -doc """
 Whether `Coa` can be the address of a single station: it fits the width of the
@@ -104,15 +117,11 @@ check(Key, Value, Fun) ->
         error -> {error, {bad_value, Key, Value}}
     end.
 
-endpoint([#{host := Host} = Endpoint0]) ->
-    Endpoint = maps:merge(#{port => 2404}, Endpoint0),
-    Port = maps:get(port, Endpoint),
-    ok_if(maps:keys(Endpoint) -- [host, port, local_ip] =:= []
-          andalso is_host(Host)
-          andalso ?IS_POS(Port) andalso Port =< 65535
-          andalso inet:is_ip_address(maps:get(local_ip, Endpoint, {0, 0, 0, 0})),
-          Endpoint);
-endpoint(_) ->
+%% Each only once: they are told apart by nothing but their contents.
+endpoints([_ | _] = Endpoints) ->
+    Checked = [E || {ok, E} <- lists:map(fun endpoint/1, Endpoints)],
+    ok_if(length(lists:usort(Checked)) =:= length(Endpoints), Checked);
+endpoints(_) ->
     error.
 
 is_host([_ | _] = Name) -> io_lib:latin1_char_list(Name);

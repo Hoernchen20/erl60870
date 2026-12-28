@@ -1,5 +1,7 @@
 %%% `iec60870_client' callback module that reports every call to a test process
-%%% as `{cb, Call}', with helpers to wait for them in order.
+%%% as `{cb, Call}', with helpers to wait for them in order. Started with
+%%% `{endpoints, Test}' it reports connection events as they are, with their
+%%% endpoint.
 -module(iec60870_client_test_cb).
 -behaviour(iec60870_client).
 
@@ -10,6 +12,8 @@
 
 init(fail) ->
     error(told_to_fail);
+init({endpoints, Test} = State) when is_pid(Test) ->
+    report(init, State);
 init(Test) when is_pid(Test) ->
     report(init, Test).
 
@@ -29,6 +33,7 @@ points([{{_, 668}, _} | _], _Info, Test) ->
 points(Points, Info, Test) ->
     report({points, Points, Info}, Test).
 
+connection_event(Event, {endpoints, _} = State) -> report(Event, State);
 connection_event({connected, _Endpoint, _Peer}, Test) -> report(connected, Test);
 connection_event({activated, _Endpoint}, Test) -> report(activated, Test);
 connection_event({down, _Endpoint, Reason}, Test) -> report({down, Reason}, Test).
@@ -39,6 +44,9 @@ interrogation(Coa, Qoi, Result, Test) ->
 end_of_init(Coa, Info, Test) ->
     report({end_of_init, Coa, Info}, Test).
 
+report(Call, {endpoints, Test} = State) ->
+    Test ! {cb, Call},
+    {ok, State};
 report(Call, Test) ->
     Test ! {cb, Call},
     {ok, Test}.

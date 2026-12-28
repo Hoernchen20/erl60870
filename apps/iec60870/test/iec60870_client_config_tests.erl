@@ -9,7 +9,7 @@ minimal() ->
       callback => {some_module, []}}.
 
 defaults_test() ->
-    ?assertEqual({ok, #{endpoint => #{host => {10, 0, 0, 5}, port => 2404},
+    ?assertEqual({ok, #{endpoints => [#{host => {10, 0, 0, 5}, port => 2404}],
                         transport_opts => [],
                         params => #{},
                         common_addresses => [1],
@@ -29,14 +29,23 @@ everything_test() ->
                           on_activated => [],
                           interrogation_timeout => 5000,
                           reconnect => #{max => 5000}},
-    ?assertMatch({ok, #{endpoint := #{host := "rtu7.example", port := 2405,
-                                      local_ip := {10, 0, 0, 1}},
+    ?assertMatch({ok, #{endpoints := [#{host := "rtu7.example", port := 2405,
+                                       local_ip := {10, 0, 0, 1}}],
                         transport_opts := [{buffer, 4096}],
                         params := #{k := 6, w := 4, orig_addr := 3},
                         on_activated := [],
                         interrogation_timeout := 5000,
                         reconnect := #{min := 1000, max := 5000}}},
                  iec60870_client_config:new(Config)).
+
+%% In the order given, and one server address may be there with two local ones.
+several_endpoints_test() ->
+    Endpoints = [#{host => {10, 0, 0, 5}, port => 2404, local_ip => {10, 0, 0, 2}},
+                 #{host => {10, 0, 0, 5}, port => 2404, local_ip => {10, 0, 0, 1}},
+                 #{host => {10, 0, 0, 4}, port => 2404}],
+    {ok, #{endpoints := Checked}} =
+        iec60870_client_config:new((minimal())#{endpoints => Endpoints}),
+    ?assertEqual(Endpoints, Checked).
 
 required_test_() ->
     [?_assertEqual({error, {missing, Key}},
@@ -49,8 +58,10 @@ rejected_test_() ->
                     iec60870_client_config:new((minimal())#{Key => Value}))}
      || {Key, Value} <-
             [{endpoints, []},
-             %% several endpoints are step 6
-             {endpoints, [#{host => {10, 0, 0, 5}}, #{host => {10, 0, 0, 6}}]},
+             {endpoints, [#{host => {10, 0, 0, 5}}, #{host => {10, 0, 0}}]},
+             %% the same one twice, once with the default port left out
+             {endpoints, [#{host => {10, 0, 0, 5}}, #{host => {10, 0, 0, 5}, port => 2404}]},
+             {endpoints, #{host => {10, 0, 0, 5}}},
              {endpoints, [#{port => 2404}]},
              {endpoints, [#{host => {10, 0, 0}}]},
              {endpoints, [#{host => ""}]},

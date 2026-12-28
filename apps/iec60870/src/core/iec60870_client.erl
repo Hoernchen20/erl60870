@@ -5,9 +5,8 @@ IEC 60870-5-104 (`docs/DESIGN.md` section 14).
 
 > #### In development {: .warning}
 >
-> The client connects to one endpoint over plain TCP, interrogates the station,
-> receives its data and sends commands. Several endpoints and TLS are not there
-> yet.
+> The client works over plain TCP only, TLS is not there yet. Neither is a
+> redundant client on two nodes.
 
 A client is a supervision subtree. Start it under the library with
 `iec60870:start_client/2`, or under your own supervisor with `start_link/1`:
@@ -30,7 +29,7 @@ cannot reach its station is not an error: it keeps trying, and
 
 | Key | Default | |
 |---|---|---|
-| `endpoints` | required | a list with one `t:iec60870_client_config:endpoint/0`; `port` defaults to 2404 |
+| `endpoints` | required | a list of `t:iec60870_client_config:endpoint/0`, each different; `port` defaults to 2404. See below for more than one |
 | `common_addresses` | required | the stations to interrogate; the global address is not supported |
 | `callback` | required | `{Module, Args}`, a module with this behaviour |
 | `transport` | `tcp` | or `{tcp, Options}` for `gen_tcp:connect/3` |
@@ -41,6 +40,22 @@ cannot reach its station is not an error: it keeps trying, and
 | `params` | `#{}` | `k`, `w`, `t0` to `t3`, `max_outbox`, `cot_size`, `coa_size`, `ioa_size` (see `t:iec60870_104_conn:params/0`), and `orig_addr`, the originator address sent |
 
 Unknown keys and bad values are refused at the start.
+
+## Several endpoints
+
+The endpoints are redundant ways to the same station: connections of one
+redundancy group. They may differ in the remote address, in the local one, or in
+both:
+
+```erlang
+endpoints => [#{host => {10, 0, 0, 5}, local_ip => {10, 0, 0, 1}},
+              #{host => {10, 0, 0, 5}, local_ip => {10, 0, 0, 2}}]
+```
+
+All of them are kept open, but data transfer is started on one only. At the
+start this is the one that opens first. When it is lost, another open one takes
+over at once, and the station is interrogated again. The client does not return
+by itself to the one used before; `switch/2` changes over on request.
 
 ## Callbacks
 
@@ -82,13 +97,13 @@ executed. Every request takes a `timeout` that overrides `command_timeout`,
 except `read/3` and `test/2`.
 """.
 
--export([start_link/1, interrogate/2, interrogate/3, info/1]).
+-export([start_link/1, interrogate/2, interrogate/3, switch/2, info/1]).
 -export([command/2, counter_interrogate/2, counter_interrogate/3, read/3,
          clock_sync/2, clock_sync/3, test/2, set_parameter/2, activate_parameter/2]).
 
 -export_type([client_ref/0, conn_event/0, interrogation_error/0, point_info/0, info/0,
               command/0, counter_opts/0, parameter/0, parameter_activation/0,
-              request_error/0]).
+              request_error/0, switch_error/0]).
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
@@ -97,13 +112,18 @@ except `read/3` and `test/2`.
 
 -doc """
 Connection lifecycle, as passed to `c:connection_event/2`: `connected` when the
-connection is open, `activated` once the station has confirmed STARTDT, and
-`down` when the connection is lost or could not be opened. There is no separate
-event for the end of data transfer when an active connection goes `down`.
+connection is open, `activated` once the station has confirmed STARTDT,
+`deactivated` when data transfer was stopped by `switch/2` and the connection
+stays open, and `down` when the connection is lost or could not be opened. An
+active connection that is lost goes `down` without `deactivated`.
+
+With several endpoints each has its own events, so `down` alone does not mean
+that the station cannot be reached: another endpoint may be active.
 """.
 -type conn_event() ::
         {connected, iec60870_client_config:endpoint(), iec60870_104_conn:peer()}
       | {activated, iec60870_client_config:endpoint()}
+      | {deactivated, iec60870_client_config:endpoint()}
       | {down, iec60870_client_config:endpoint(),
          iec60870_104_conn:closed_reason() | {connection_crashed, term()}}.
 
@@ -114,9 +134,10 @@ Why an interrogation did not complete:
   confirmation, or the reason given, such as `unknown_coa`.
 - `failed` — confirmed, but terminated negatively.
 - `timeout` — no answer and no data for `interrogation_timeout`.
-- `interrupted` — the connection was lost meanwhile.
+- `interrupted` — the connection was lost, or left by `switch/2`, meanwhile.
 - `not_active` — data transfer was not started; nothing was sent.
-- `not_sent` — too many ASDUs were waiting to be sent.
+- `not_sent` — too many ASDUs were waiting to be sent, or `switch/2` was just
+  stopping data transfer.
 - `bad_address` — the global address, or one too large for `coa_size`.
 """.
 -type interrogation_error() :: {rejected, iec60870_cot:cot()} | failed | timeout
@@ -131,7 +152,8 @@ Not executed:
   the request; nothing was sent. The global common address is a bad value too.
 - `not_active` — data transfer was not started; nothing was sent.
 - `busy` — another request of this type to this address is still running.
-- `not_sent` — it could not be sent in time.
+- `not_sent` — it could not be sent in time, or `switch/2` was just stopping data
+  transfer.
 - `{rejected, Cot}` — refused by the station: `act_con` or `deact_con` for a
   negative confirmation, or the reason given, such as `unknown_ioa`.
 - `{select_failed, Reason}` — the select of `select_and_execute` failed for
@@ -142,8 +164,8 @@ Not known, the command may have been executed or may still be:
 - `timeout` — no answer.
 - `not_terminated` — confirmed, but its end was not reported in time. Some
   stations never do, see `until` in `t:command/0`.
-- `outcome_unknown` — the connection was lost, or the client stopped, before the
-  answer.
+- `outcome_unknown` — the connection was lost or left by `switch/2`, or the client
+  stopped, before the answer.
 - `failed` — confirmed, but then ended with a negative report.
 """.
 -type request_error() :: iec60870_client_config:reason()
@@ -152,6 +174,16 @@ Not known, the command may have been executed or may still be:
                        | {rejected, iec60870_cot:cot()}
                        | {select_failed, timeout | outcome_unknown | not_sent
                                          | {rejected, iec60870_cot:cot()}}.
+
+-doc """
+Why `switch/2` did not succeed:
+
+- `unknown_endpoint` — not one of the configured endpoints.
+- `not_connected` — it has no open connection. Nothing was changed.
+- `failed` — its connection was lost before data transfer had started. The client
+  goes on with any endpoint that is open, usually the one used before.
+""".
+-type switch_error() :: unknown_endpoint | not_connected | failed.
 
 -doc """
 A command to one information object.
@@ -234,8 +266,9 @@ test data, which must not be taken for the state of the process.
 -type point_info() :: #{cot := iec60870_cot:cot(), test := boolean()}.
 
 -doc """
-One entry per endpoint. `state` is `connecting`, `connected` (open, but data
-transfer not started), `active`, or `waiting` for the next attempt. `detached`
+One entry per endpoint, in the order of the configuration. `state` is
+`connecting`, `connected` (open, but data transfer not started, as for a
+standby), `active`, or `waiting` for the next attempt. `detached`
 exists only for a moment while the client starts. `peer` is there while a
 connection is open.
 """.
@@ -404,7 +437,30 @@ set_parameter(Client, Parameter) when is_map(Parameter) ->
 activate_parameter(Client, Activation) when is_map(Activation) ->
     simple(Client, activate_parameter, Activation).
 
--doc "A snapshot of the client's connection, for monitoring.".
+-doc """
+Move data transfer to another endpoint, given as in the configuration or as
+returned by `info/1`. Stops it on the present one, waits for the confirmation and
+starts it on the other, so that the station keeps both connections. Returns once
+that is confirmed; `ok` at once if the endpoint is the active one already.
+
+Each of the two confirmations may take up to `t1`. If the present connection does
+not confirm it is closed, and the switch goes on. While the client is starting
+or stopping data transfer anyway, the switch waits for that.
+
+Commands still running end with `outcome_unknown` and interrogations with
+`interrupted`; the station is interrogated again afterwards. Wait for important
+commands before switching.
+""".
+-spec switch(client_ref(), iec60870_client_config:endpoint() | map()) ->
+          ok | {error, switch_error()}.
+switch(Client, Endpoint) when is_map(Endpoint) ->
+    Group = process(Client, client_group, iec60870_client_group),
+    case iec60870_client_config:endpoint(Endpoint) of
+        {ok, Checked} -> iec60870_client_group:switch(Group, Checked);
+        error -> {error, unknown_endpoint}
+    end.
+
+-doc "A snapshot of the client's connections, for monitoring.".
 -spec info(client_ref()) -> info().
 info(Client) ->
     iec60870_client_group:info(process(Client, client_group, iec60870_client_group)).

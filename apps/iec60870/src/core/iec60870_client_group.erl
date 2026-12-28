@@ -2,37 +2,59 @@
 -moduledoc """
 Keeps a client connected (`docs/DESIGN.md` section 14).
 
-Opens the connection, sends STARTDT once it is open, and opens it again when it
-is lost, waiting longer after each failure (`iec60870_endpoint:backoff/3`). It
-owns the connection and passes on what it says to `m:iec60870_client_ctl`. For
-now there is one endpoint; choosing among several belongs here too.
+Holds a connection to every endpoint and sends STARTDT on one of them. A lost
+connection is opened again, waiting longer after each failure
+(`iec60870_endpoint:backoff/3`); if it was the started one, another open one is
+started at once (`iec60870_endpoint:choose/3`). This process owns the
+connections and passes on what they say to `m:iec60870_client_ctl`.
 
-States:
+States, about the group as a whole:
 
 - `detached` — no control process yet. Nothing is opened, so nothing received
   can get lost.
-- `connecting` — waiting for the connection to open.
-- `connected` — open, STARTDT sent but not confirmed.
-- `active` — data transfer started.
-- `waiting` — until the next attempt.
+- `idle` — no connection is open. The first one that opens is started.
+- `{starting, Endpoint}` — STARTDT sent but not confirmed.
+- `{active, Endpoint}` — data transfer started.
+- `{stopping, Endpoint}` — STOPDT sent but not confirmed, on the way to another
+  endpoint (`switch/2`).
+
+So there is never more than one endpoint started or about to be. The state of
+each connection is kept in its `#link{}`.
 """.
 -behaviour(gen_statem).
 
--export([start_link/2, attach/1, info/1]).
+-export([start_link/2, attach/1, switch/2, info/1]).
 -export([init/1, callback_mode/0, handle_event/4]).
+
+-type endpoint() :: iec60870_client_config:endpoint().
+
+-type state() :: detached | idle
+               | {starting | active | stopping, endpoint()}.
+
+-record(link, {
+    state = waiting    :: connecting | connected | active | waiting,
+    conn               :: {pid(), reference()} | undefined,
+    peer               :: iec60870_104_conn:peer() | undefined,
+    %% wait before the next attempt if this one fails
+    delay              :: pos_integer(),
+    %% monotonic ms when it became standby or active; undefined otherwise, also
+    %% while its STARTDT is unconfirmed
+    since              :: integer() | undefined
+}).
 
 -record(data, {
     conn_sup           :: pid(),
-    endpoint           :: iec60870_client_config:endpoint(),
+    %% all endpoints as configured
+    order              :: [endpoint(), ...],
+    links              :: #{endpoint() => #link{}},
     conn_opts          :: map(),
     limits             :: #{min := pos_integer(), max := pos_integer()},
-    %% wait before the next attempt if this one fails
-    delay              :: pos_integer(),
     ctl                :: pid() | undefined,
-    conn               :: {pid(), reference()} | undefined,
-    peer               :: iec60870_104_conn:peer() | undefined,
-    %% monotonic ms
-    active_since       :: integer() | undefined
+    %% the endpoint STARTDT was last sent on
+    last               :: endpoint() | undefined,
+    %% where a switch is going, until it is confirmed there. The connection of
+    %% this endpoint is open.
+    switch             :: {endpoint(), gen_statem:from()} | undefined
 }).
 
 %%%===================================================================
@@ -44,14 +66,27 @@ start_link(Name, Config) ->
     gen_statem:start_link(?MODULE, {Name, Config}, []).
 
 -doc """
-Make the caller the control process, which gets the messages of the connection
-through `iec60870_client_ctl:conn_event/4`. The first call opens the connection.
+Make the caller the control process, which gets the messages of the connections
+through `iec60870_client_ctl:conn_event/4`. The first call opens the connections.
 A later one, by a restarted control process, repeats the `connected` and
 `activated` it has missed.
 """.
 -spec attach(pid()) -> ok.
 attach(Group) ->
     gen_statem:call(Group, attach).
+
+-doc """
+See `iec60870_client:switch/2`. There is no timeout here: the connections give up
+after t1.
+""".
+-spec switch(pid(), endpoint()) -> ok | {error, iec60870_client:switch_error()}.
+switch(Group, Endpoint) ->
+    try
+        gen_statem:call(Group, {switch, Endpoint}, infinity)
+    catch
+        %% the client stopped, or this process crashed
+        exit:_ -> {error, failed}
+    end.
 
 -doc "See `iec60870_client:info/1`.".
 -spec info(pid()) -> iec60870_client:info().
@@ -64,11 +99,11 @@ info(Group) ->
 
 -spec callback_mode() -> gen_statem:callback_mode_result().
 callback_mode() ->
-    [handle_event_function, state_enter].
+    handle_event_function.
 
 -spec init({term(), iec60870_client_config:config()}) ->
           {ok, detached, #data{}} | {stop, term()}.
-init({Name, #{endpoint := Endpoint, transport_opts := TOpts, params := Params,
+init({Name, #{endpoints := Endpoints, transport_opts := TOpts, params := Params,
               reconnect := #{min := Min} = Limits}}) ->
     yes = iec60870_registry:register_name({client_group, Name}, self()),
     case iec60870_registry:whereis_name({client_conn_sup, Name}) of
@@ -76,89 +111,161 @@ init({Name, #{endpoint := Endpoint, transport_opts := TOpts, params := Params,
             %% Left over from a crashed predecessor; they close by themselves,
             %% but maybe only after the new one has sent STARTDT.
             ok = iec60870_client_conn_sup:stop_all(ConnSup),
-            ConnOpts = Endpoint#{owner => self(), transport_opts => TOpts,
-                                 params => maps:remove(orig_addr, Params)},
-            {ok, detached, #data{conn_sup = ConnSup, endpoint = Endpoint,
-                                 conn_opts = ConnOpts, limits = Limits, delay = Min}};
+            ConnOpts = #{owner => self(), transport_opts => TOpts,
+                         params => maps:remove(orig_addr, Params)},
+            {ok, detached, #data{conn_sup = ConnSup, order = Endpoints,
+                                 links = #{E => #link{delay = Min} || E <- Endpoints},
+                                 conn_opts = ConnOpts, limits = Limits}};
         undefined ->
             {stop, {conn_sup_not_registered, Name}}
     end.
 
--spec handle_event(gen_statem:event_type() | enter, term(), atom(), #data{}) ->
-          gen_statem:event_handler_result(atom(), #data{})
-              | gen_statem:state_enter_result(atom(), #data{}).
-handle_event(enter, _Old, connecting, #data{conn_sup = Sup, conn_opts = Opts} = Data) ->
-    {ok, Conn} = iec60870_client_conn_sup:start_conn(Sup, Opts),
-    {keep_state, Data#data{conn = {Conn, monitor(process, Conn)}}};
-handle_event(enter, _Old, connected, #data{conn = {Conn, _}}) ->
-    ok = iec60870_104_conn:startdt(Conn),
-    keep_state_and_data;
-handle_event(enter, _Old, active, Data) ->
-    {keep_state, Data#data{active_since = now_ms()}};
-handle_event(enter, _Old, waiting, #data{delay = Delay0, limits = Limits} = Data) ->
-    {Wait, Delay} = iec60870_endpoint:backoff(Delay0, active_ms(Data), Limits),
-    {keep_state, Data#data{delay = Delay, conn = undefined, peer = undefined,
-                           active_since = undefined},
-     [{state_timeout, Wait, reconnect}]};
-handle_event(enter, _Old, detached, _Data) ->
-    keep_state_and_data;
-
-handle_event(state_timeout, reconnect, waiting, Data) ->
-    {next_state, connecting, Data};
-
-handle_event({call, {Ctl, _} = From}, attach, State, Data0) ->
+-spec handle_event(gen_statem:event_type(), term(), state(), #data{}) ->
+          gen_statem:event_handler_result(state(), #data{}).
+handle_event({call, {Ctl, _} = From}, attach, detached, #data{order = Order} = Data) ->
+    {next_state, idle, lists:foldl(fun open/2, Data#data{ctl = Ctl}, Order),
+     [{reply, From, ok}]};
+handle_event({call, {Ctl, _} = From}, attach, _State, Data0) ->
     Data = Data0#data{ctl = Ctl},
-    case State of
-        detached ->
-            {next_state, connecting, Data, [{reply, From, ok}]};
-        connected ->
-            relay({connected, Data#data.peer}, Data),
-            {keep_state, Data, [{reply, From, ok}]};
-        active ->
-            relay({connected, Data#data.peer}, Data),
-            relay(activated, Data),
-            {keep_state, Data, [{reply, From, ok}]};
-        _ ->
-            {keep_state, Data, [{reply, From, ok}]}
-    end;
-handle_event({call, From}, info, State, #data{endpoint = Endpoint, peer = Peer}) ->
-    Info = #{endpoint => Endpoint, state => State},
-    Reply = case Peer of
-                undefined -> Info;
-                _ -> Info#{peer => Peer}
-            end,
-    {keep_state_and_data, [{reply, From, [Reply]}]};
+    ok = repeat_events(Data),
+    {keep_state, Data, [{reply, From, ok}]};
 
-handle_event(info, {iec60870, Conn, Payload}, State, #data{conn = {Conn, Mon}} = Data) ->
-    relay(Payload, Data),
-    case Payload of
-        {connected, Peer} when State =:= connecting ->
-            {next_state, connected, Data#data{peer = Peer}};
-        activated when State =:= connected ->
-            {next_state, active, Data};
-        {closed, _} ->
-            true = demonitor(Mon, [flush]),
-            {next_state, waiting, Data};
+handle_event({call, From}, {switch, Endpoint}, State, #data{links = Links} = Data) ->
+    case {Links, State} of
+        {_, _} when not is_map_key(Endpoint, Links) ->
+            {keep_state_and_data, [{reply, From, {error, unknown_endpoint}}]};
+        {_, {Busy, _}} when Busy =:= starting; Busy =:= stopping ->
+            {keep_state_and_data, [postpone]};
+        {_, {active, Endpoint}} ->
+            {keep_state_and_data, [{reply, From, ok}]};
+        {#{Endpoint := #link{state = connected}}, {active, Old}} ->
+            #{Old := #link{conn = {Conn, _}}} = Links,
+            ok = iec60870_104_conn:stopdt(Conn),
+            {next_state, {stopping, Old}, Data#data{switch = {Endpoint, From}}};
         _ ->
-            keep_state_and_data
+            {keep_state_and_data, [{reply, From, {error, not_connected}}]}
     end;
-handle_event(info, {'DOWN', Mon, process, Conn, Reason}, _State,
-             #data{conn = {Conn, Mon}} = Data) ->
+
+handle_event({call, From}, info, State, #data{order = Order, links = Links}) ->
+    Info = [link_info(E, maps:get(E, Links), State) || E <- Order],
+    {keep_state_and_data, [{reply, From, Info}]};
+
+handle_event({timeout, {reconnect, Endpoint}}, open, _State, Data) ->
+    {keep_state, open(Endpoint, Data)};
+
+handle_event(info, {iec60870, Conn, Payload}, State, Data) ->
+    conn_message(Conn, Payload, State, Data);
+handle_event(info, {'DOWN', _Mon, process, Conn, Reason}, State, Data) ->
     %% it always says `closed' first unless it crashes
-    relay({closed, {connection_crashed, Reason}}, Data),
-    {next_state, waiting, Data};
+    conn_message(Conn, {closed, {connection_crashed, Reason}}, State, Data);
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data.
+
+%%%===================================================================
+%%% Messages of the connections
+%%%===================================================================
+
+conn_message(Conn, Payload, State, #data{links = Links} = Data) ->
+    case [Found || {_, #link{conn = {Pid, _}}} = Found <- maps:to_list(Links),
+                   Pid =:= Conn] of
+        [{Endpoint, Link}] ->
+            ok = relay(Payload, Endpoint, Link, Data),
+            link_event(Payload, Endpoint, Link, State, Data);
+        [] ->
+            keep_state_and_data
+    end.
+
+link_event({connected, Peer}, Endpoint, Link, State, Data0) ->
+    Data = put_link(Endpoint, Link#link{state = connected, peer = Peer, since = now_ms()},
+                    Data0),
+    case State of
+        idle -> start_next(Data, []);
+        _ -> {keep_state, Data}
+    end;
+link_event(activated, Endpoint, Link, {starting, Endpoint}, Data0) ->
+    Data = put_link(Endpoint, Link#link{state = active, since = now_ms()}, Data0),
+    {Replies, Data1} = end_switch(Endpoint, ok, Data),
+    {next_state, {active, Endpoint}, Data1, Replies};
+link_event(deactivated, Endpoint, Link, {stopping, Endpoint}, Data) ->
+    start_next(put_link(Endpoint, Link#link{state = connected, since = now_ms()}, Data), []);
+link_event({closed, _}, Endpoint, #link{conn = {_, Mon}, delay = Delay0} = Link, State,
+           #data{limits = Limits} = Data0) ->
+    true = demonitor(Mon, [flush]),
+    {Wait, Delay} = iec60870_endpoint:backoff(Delay0, stable_ms(Link), Limits),
+    {Replies, Data} = end_switch(Endpoint, {error, failed},
+                                 put_link(Endpoint, #link{delay = Delay}, Data0)),
+    Actions = [{{timeout, {reconnect, Endpoint}}, Wait, open} | Replies],
+    case State of
+        %% it was the one started, or being started or stopped
+        {_, Endpoint} -> start_next(Data, Actions);
+        _ -> {keep_state, Data, Actions}
+    end;
+link_event(_Payload, _Endpoint, _Link, _State, _Data) ->
+    keep_state_and_data.
+
+%% Nothing is started: send STARTDT to where a switch is going, or else to the
+%% next open connection.
+start_next(#data{order = Order, links = Links, last = Last, switch = Switch} = Data,
+           Actions) ->
+    Choice = case Switch of
+                 {Target, _} ->
+                     {ok, Target};
+                 undefined ->
+                     Open = [E || E := #link{state = connected} <- Links],
+                     iec60870_endpoint:choose(Order, Open, Last)
+             end,
+    case Choice of
+        {ok, Endpoint} ->
+            #{Endpoint := #link{conn = {Conn, _}} = Link} = Links,
+            ok = iec60870_104_conn:startdt(Conn),
+            {next_state, {starting, Endpoint},
+             put_link(Endpoint, Link#link{since = undefined}, Data#data{last = Endpoint}),
+             Actions};
+        none ->
+            {next_state, idle, Data, Actions}
+    end.
+
+%% The outcome of the switch to `Endpoint', if there is one.
+end_switch(Endpoint, Result, #data{switch = {Endpoint, From}} = Data) ->
+    {[{reply, From, Result}], Data#data{switch = undefined}};
+end_switch(_Endpoint, _Result, Data) ->
+    {[], Data}.
 
 %%%===================================================================
 %%% Internal
 %%%===================================================================
 
-relay(Payload, #data{ctl = Ctl, conn = {Conn, _}, endpoint = Endpoint}) ->
+open(Endpoint, #data{conn_sup = Sup, conn_opts = Opts, links = Links} = Data) ->
+    #{Endpoint := Link} = Links,
+    {ok, Conn} = iec60870_client_conn_sup:start_conn(Sup, maps:merge(Opts, Endpoint)),
+    put_link(Endpoint, Link#link{state = connecting, conn = {Conn, monitor(process, Conn)}},
+             Data).
+
+put_link(Endpoint, Link, #data{links = Links} = Data) ->
+    Data#data{links = Links#{Endpoint := Link}}.
+
+%% Tell a new control process what the old one knew.
+repeat_events(#data{order = Order, links = Links} = Data) ->
+    Open = [{E, L} || E <- Order, #link{peer = Peer} = L <- [maps:get(E, Links)],
+                      Peer =/= undefined],
+    lists:foreach(fun({E, #link{peer = Peer} = L}) ->
+                          relay({connected, Peer}, E, L, Data)
+                  end, Open),
+    lists:foreach(fun({E, L}) -> relay(activated, E, L, Data) end,
+                  [Found || {_, #link{state = active}} = Found <- Open]).
+
+relay(Payload, Endpoint, #link{conn = {Conn, _}}, #data{ctl = Ctl}) ->
     iec60870_client_ctl:conn_event(Ctl, Endpoint, Conn, Payload).
 
-active_ms(#data{active_since = undefined}) -> 0;
-active_ms(#data{active_since = Since}) -> now_ms() - Since.
+link_info(Endpoint, _Link, detached) ->
+    #{endpoint => Endpoint, state => detached};
+link_info(Endpoint, #link{state = State, peer = undefined}, _) ->
+    #{endpoint => Endpoint, state => State};
+link_info(Endpoint, #link{state = State, peer = Peer}, _) ->
+    #{endpoint => Endpoint, state => State, peer => Peer}.
+
+stable_ms(#link{since = undefined}) -> 0;
+stable_ms(#link{since = Since}) -> now_ms() - Since.
 
 now_ms() ->
     erlang:monotonic_time(millisecond).

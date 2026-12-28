@@ -151,6 +151,10 @@ handle_conn(activated, Endpoint, Conn, State0) ->
         [] ->
             State
     end;
+%% The planned end of data transfer. No answer can come any more, on this
+%% connection or on another.
+handle_conn(deactivated, Endpoint, Conn, #state{active = Conn} = State) ->
+    cb_event({deactivated, Endpoint}, interrupt(State#state{active = undefined}));
 handle_conn({asdu, Asdu}, _Endpoint, _Conn, State) ->
     handle_asdu(Asdu, State);
 handle_conn({not_sent, Tag}, _Endpoint, _Conn,
