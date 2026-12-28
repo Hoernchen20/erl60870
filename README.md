@@ -7,7 +7,7 @@ An Erlang/OTP library for the **IEC 60870-5** telecontrol protocol family:
 an **IEC 60870-5-104 server** (controlled station / RTU side) and **client**
 (controlling station / SCADA side).
 
-> **Status: 0.4.0, early release.** The 104 server and client are complete and
+> **Status: 0.4.1, early release.** The 104 server and client are complete and
 > tested against a third-party implementation
 > ([lib60870](https://github.com/mz-automation/lib60870)).
 > The public API may still change before 1.0. IEC 60870-5-101 (serial) is not
@@ -59,7 +59,7 @@ The OTP application lives in `apps/iec60870`, so use `git_subdir`:
 ```erlang
 {deps, [
     {iec60870, {git_subdir, "https://github.com/Hoernchen20/erl60870.git",
-                {tag, "v0.4.0"}, "apps/iec60870"}}
+                {tag, "v0.4.1"}, "apps/iec60870"}}
 ]}.
 ```
 
