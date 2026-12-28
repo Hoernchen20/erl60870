@@ -17,9 +17,9 @@ One `gen_server` per server. It:
   every redundancy group (each buffers / replays on its own —
   `docs/DESIGN.md` section 5);
 - runs commands (C_SC/C_DC/C_RC/C_SE) — direct execute and
-  select-before-operate, sync or async — clock sync (C_CS), counter
-  interrogation (C_CI), the read command (C_RD), the test command
-  (C_TS_TA_1) and parameter of measured value / parameter activation
+  select-before-operate, sync or async, cancelling a select — clock sync
+  (C_CS), counter interrogation (C_CI), the read command (C_RD), the test
+  command (C_TS_TA_1) and parameter of measured value / parameter activation
   (P_ME_*/P_AC), `docs/DESIGN.md` section 7;
 - sends the end-of-initialization ASDU (M_EI_NA_1, COT `initialized`) to a
   connection right after it activates, config key `coi`.
@@ -288,6 +288,13 @@ route(#asdu{type = Type, cot = act} = Asdu, Conn, State)
     set_parameter(Asdu, Conn, State);
 route(#asdu{type = p_ac_na_1, cot = act} = Asdu, Conn, State) ->
     activate_parameter(Asdu, Conn, State);
+route(#asdu{type = p_ac_na_1, cot = deact} = Asdu, Conn, State) ->
+    deactivate_parameter(Asdu, Conn, State);
+route(#asdu{cot = deact} = Asdu, Conn, State) ->
+    case iec60870_command:is_command(Asdu#asdu.type) of
+        true -> cancel_select(Asdu, Conn, State);
+        false -> {noreply, State}
+    end;
 route(#asdu{cot = act} = Asdu, Conn, State) ->
     case iec60870_command:is_command(Asdu#asdu.type) of
         true ->
@@ -490,6 +497,8 @@ test_command(#asdu{coa = Coa} = Asdu, Conn, #state{coas = Coas} = State) ->
 %%% section 7
 %%%===================================================================
 
+%% No act_term for a parameter: IEC 60870-5-101, 7.3.5 does not list COT 10 for
+%% types 110-113.
 set_parameter(#asdu{coa = Coa,
                     objects = [#object{ioa = Ioa, value = Value, qualifier = Qpm}]} = Asdu,
               Conn, #state{coas = Coas} = State) ->
@@ -502,7 +511,6 @@ set_parameter(#asdu{coa = Coa,
             case call_set_parameter(Coa, Ioa, Value, Qpm, State) of
                 {ok, State1} ->
                     send_to(Conn, Asdu#asdu{cot = act_con, negative = false}),
-                    send_to(Conn, Asdu#asdu{cot = act_term, negative = false}),
                     {noreply, State1};
                 {error, Cot, State1} ->
                     send_to(Conn, Asdu#asdu{cot = neg_cot(Cot), negative = true}),
@@ -538,7 +546,6 @@ activate_parameter(#asdu{coa = Coa, objects = [#object{ioa = Ioa, value = Qpa}]}
             case call_activate_parameter(Coa, Ioa, Qpa, State) of
                 {ok, State1} ->
                     send_to(Conn, Asdu#asdu{cot = act_con, negative = false}),
-                    send_to(Conn, Asdu#asdu{cot = act_term, negative = false}),
                     {noreply, State1};
                 {error, Cot, State1} ->
                     send_to(Conn, Asdu#asdu{cot = neg_cot(Cot), negative = true}),
@@ -546,6 +553,16 @@ activate_parameter(#asdu{coa = Coa, objects = [#object{ioa = Ioa, value = Qpa}]}
             end
     end;
 activate_parameter(_Asdu, _Conn, State) ->
+    %% malformed P_AC — not exactly one object
+    {noreply, State}.
+
+%% IEC 60870-5-101, 7.3.5 lists COT 8 and 9 for type 113. Always refused:
+%% `activate_parameter/4' is not told the cause, so a callback would take the
+%% deactivation for an activation.
+deactivate_parameter(#asdu{objects = [_]} = Asdu, Conn, State) ->
+    send_to(Conn, Asdu#asdu{cot = deact_con, negative = true}),
+    {noreply, State};
+deactivate_parameter(_Asdu, _Conn, State) ->
     %% malformed P_AC — not exactly one object
     {noreply, State}.
 
@@ -651,6 +668,26 @@ take_select(Coa, Ioa, Cmd, Selects) ->
         _ ->
             none
     end.
+
+%% Deactivation of a command: cancels the select it is identical to, S/E bit
+%% included. With S/E = 0 it names an execution, which cannot be aborted here.
+%% Nothing to cancel (also an unknown common address, for which no select can
+%% exist) is a negative deact_con, and another select of the object stays armed.
+%% The exact rules (S/E bit, negative answer) are this library's choice, not
+%% confirmed against the standard.
+cancel_select(#asdu{objects = [#object{}]} = Asdu, Conn, #state{selects = Selects} = State) ->
+    #{coa := Coa, ioa := Ioa, select := Select} = Cmd = iec60870_command:to_map(Asdu),
+    case Select andalso take_select(Coa, Ioa, Cmd, Selects) of
+        {ok, Selects1} ->
+            send_to(Conn, iec60870_command:mirror(Asdu, deact_con, false)),
+            {noreply, State#state{selects = Selects1}};
+        _ ->
+            send_to(Conn, iec60870_command:mirror(Asdu, deact_con, true)),
+            {noreply, State}
+    end;
+cancel_select(_Asdu, _Conn, State) ->
+    %% malformed command — not exactly one object
+    {noreply, State}.
 
 run_execute(Asdu, Cmd, Conn, State) ->
     case call_execute(Cmd, State) of

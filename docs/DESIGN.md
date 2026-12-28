@@ -331,10 +331,11 @@ Two conceptually separate stores — do not conflate:
 The library runs **all protocol mechanics**; the callback module performs **only
 the semantic action** and may answer asynchronously. Implemented in
 `iec60870_server_ctl` (`command/3`, `clock_sync/3`, `counter_interrogate/3`,
-`read_command/3`, `test_command/3`, `set_parameter/3`, `activate_parameter/3`
-and helpers); the pure decode/match/mirror pieces for commands live in
-`iec60870_command`. The read command and test command are pure protocol
-mechanics with no semantic action, so neither has a callback.
+`read_command/3`, `test_command/3`, `set_parameter/3`, `activate_parameter/3`,
+`cancel_select/3`, `deactivate_parameter/3` and helpers); the pure
+decode/match/mirror pieces for commands live in `iec60870_command`. The read
+command and test command are pure protocol mechanics with no semantic action, so
+neither has a callback.
 
 ### Callback behaviour (`iec60870_server` behaviour)
 
@@ -412,6 +413,14 @@ own freeze + dump, same as `interrogation/3`.
   `act_con`) and the select stays armed for a correct retry; an operate that
   arrives after the timeout, with no matching select left, runs as a direct
   execute.
+- **Cancelling a select:** recv `deact` (COT 8) with S/E = 1, identical to the
+  selected object → drop the select, positive `deact_con` (9). Anything else
+  gets a negative `deact_con` and leaves an outstanding select armed: no select,
+  a different one, an unknown COA, or S/E = 0, which names an execution, and
+  that cannot be aborted. As for an operate, the connection is not compared. The
+  callback is not told, as with a timeout. These rules are our choice: the
+  text of the standard on the S/E bit of a deactivation and on the answer when
+  nothing is selected has not been checked.
 - **NaN or infinity in a C_SE_NC_1** (section 10): negative `act_con`, for the
   select as for the operate, without calling the callback. An outstanding
   select stays armed. Callbacks therefore always get a number.
@@ -492,23 +501,22 @@ is guaranteed to queue up behind it.
 
 ### Parameter of measured value / activation (P_ME_NA_1/NB_1/NC_1, P_AC_NA_1)
 
-Loads or activates a parameter at an IOA — same act/act_con/act_term shape as
-a direct-execute command (section 7), but no select-before-operate and no
-async form:
+Loads or activates a parameter at an IOA. Like a direct-execute command, but
+without select-before-operate, async form, or `act_term`: IEC 60870-5-101, 7.3.5
+lists for types 110-112 COT 6 in control direction and 7, 20-36 and 44-47 in
+monitor direction, for type 113 also 8 and 9, but not 10.
 
 - **P_ME_\*** (110–112): recv `act` → `set_parameter/5` (`Value` is the raw
   i16/float like the matching measured-value type; `Qpm` is `#{kind =>
   not_used | threshold_value | smoothing_factor | low_limit | high_limit |
   0..63, in_operation => boolean(), local_change => boolean()}`, the decoded
-  QPM) → `act_con` (P/N per result) → `act_term` on success. NaN or infinity
-  in a P_ME_NC_1 gets a negative `act_con` without calling the callback.
+  QPM) → `act_con` (P/N per result). NaN or infinity in a P_ME_NC_1 gets a
+  negative `act_con` without calling the callback.
 - **P_AC_NA_1** (113): recv `act` → `activate_parameter/4` (`Qpa` is
   `not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`,
-  the decoded QPA) → `act_con` / `act_term` the same way.
-
-**Known deviation:** IEC 60870-5-101, 7.3.5 does not list COT 10 for types
-110-113, so the `act_term` should not be sent. A deactivation of P_AC_NA_1 (COT
-8), which the clause allows, is not answered.
+  the decoded QPA) → `act_con` the same way. A deactivation (`deact`, COT 8)
+  always gets a negative `deact_con` (9): `activate_parameter/4` is not told the
+  cause, so passing it on would present a deactivation as an activation.
 
 Neither type is stored in the data model — a parameter write's only effect is
 whatever the callback does with it (e.g. adjusting its own threshold logic);
@@ -888,7 +896,10 @@ is known. The control process goes on meanwhile and keeps the timeout
   `act_con`, a read with the point. Parameters have no termination: IEC
   60870-5-101, 7.3.5 lists for types 110-112 COT 6 in control direction and 7,
   20-36 and 44-47 in monitor direction, for type 113 also 8 and 9, but not 10.
-  Our own server sends one nevertheless (section 7), which the client ignores.
+  One from a station that sends it nevertheless is ignored.
+- **Our own server** refuses to deactivate a parameter (section 7):
+  `activate_parameter/2` with `action => deactivate` returns
+  `{error, {rejected, deact_con}}`.
 - **Not supported:** parameters that a station reports in an interrogation (COT
   20-36, same clause). The client ignores them.
 - **One request per type, common address and object address**; a second one is
