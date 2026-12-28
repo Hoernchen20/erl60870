@@ -3,10 +3,6 @@
 User-facing client API and callback behaviour: a controlling station for
 IEC 60870-5-104 (`docs/DESIGN.md` section 14).
 
-> #### In development {: .warning}
->
-> A redundant client on two nodes is not there yet.
-
 A client is a supervision subtree. Start it under the library with
 `iec60870:start_client/2`, or under your own supervisor with `start_link/1`:
 
@@ -32,6 +28,7 @@ cannot reach its station is not an error: it keeps trying, and
 | `common_addresses` | required | the stations to interrogate; the global address is not supported |
 | `callback` | required | `{Module, Args}`, a module with this behaviour |
 | `transport` | `tcp` | or `{tcp, Options}` for `gen_tcp:connect/3`, or `{tls, Options}`, see below |
+| `role` | `active` | or `standby`: open the connections, but do not start data transfer until `set_role/2`. See "Several nodes" |
 | `on_activated` | `[interrogation]` | `[]` to do no interrogation by itself |
 | `interrogation_timeout` | 30000 | ms without any answer or data belonging to the interrogation |
 | `command_timeout` | 10000 | ms to wait for each answer to a command or system function |
@@ -81,6 +78,37 @@ start this is the one that opens first. When it is lost, another open one takes
 over at once, and the station is interrogated again. The client does not return
 by itself to the one used before; `switch/2` changes over on request.
 
+## Several nodes
+
+In a redundant control centre a client runs on every node, each with its own
+address in the same redundancy group of the station. Only one of them may start
+data transfer. Which one is up to your application, for example by a leader
+election; the library offers the change with `set_role/2`:
+
+```erlang
+%% on every node
+{ok, _} = iec60870:start_client(rtu7, Config#{role => standby}),
+
+%% planned: on the old leader, and when this has returned on the new one
+ok = iec60870_client:set_role(rtu7, standby),
+ok = iec60870_client:set_role(rtu7, active),
+```
+
+- A standby keeps its connections open and supervised, so that it can take over
+  without connecting first. It receives no data, and commands get
+  `{error, not_active}`.
+- If the old leader's node is gone, just set the new one `active`. The station
+  sends it the events that were not acknowledged, as far as its buffer goes; some
+  may have been processed by the old one already.
+- A node that loses its leadership must be set to `standby`, also when it can no
+  longer reach the others. **The library does not notice two active clients.** The
+  station sends its events to one of them only. Some, such as lib60870, close the
+  other connection; that client connects and takes over again, and so on in turns.
+- The role holds until the next `set_role/2`, also when processes of the client
+  crash. Only when the client as a whole is started again does it begin with the
+  configured one, hence `standby` above. To set it each time the client starts,
+  call `set_role/2` in `c:init/1`.
+
 ## Callbacks
 
 The callbacks run in one process of the client, one after the other and in the
@@ -121,13 +149,13 @@ executed. Every request takes a `timeout` that overrides `command_timeout`,
 except `read/3` and `test/2`.
 """.
 
--export([start_link/1, interrogate/2, interrogate/3, switch/2, info/1]).
+-export([start_link/1, interrogate/2, interrogate/3, switch/2, set_role/2, info/1]).
 -export([command/2, counter_interrogate/2, counter_interrogate/3, read/3,
          clock_sync/2, clock_sync/3, test/2, set_parameter/2, activate_parameter/2]).
 
 -export_type([client_ref/0, conn_event/0, interrogation_error/0, point_info/0, info/0,
               command/0, counter_opts/0, parameter/0, parameter_activation/0,
-              request_error/0, switch_error/0]).
+              request_error/0, switch_error/0, role_error/0]).
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
 
@@ -137,7 +165,7 @@ except `read/3` and `test/2`.
 -doc """
 Connection lifecycle, as passed to `c:connection_event/2`: `connected` when the
 connection is open, `activated` once the station has confirmed STARTDT,
-`deactivated` when data transfer was stopped by `switch/2` and the connection
+`deactivated` when data transfer was stopped by `switch/2` or `set_role/2` and the connection
 stays open, and `down` when the connection is lost or could not be opened. An
 active connection that is lost goes `down` without `deactivated`.
 
@@ -158,10 +186,11 @@ Why an interrogation did not complete:
   confirmation, or the reason given, such as `unknown_coa`.
 - `failed` — confirmed, but terminated negatively.
 - `timeout` — no answer and no data for `interrogation_timeout`.
-- `interrupted` — the connection was lost, or left by `switch/2`, meanwhile.
+- `interrupted` — the connection was lost, or data transfer stopped by `switch/2`
+  or `set_role/2`, meanwhile.
 - `not_active` — data transfer was not started; nothing was sent.
-- `not_sent` — too many ASDUs were waiting to be sent, or `switch/2` was just
-  stopping data transfer.
+- `not_sent` — too many ASDUs were waiting to be sent, or `switch/2` or
+  `set_role/2` was just stopping data transfer.
 - `bad_address` — the global address, or one too large for `coa_size`.
 """.
 -type interrogation_error() :: {rejected, iec60870_cot:cot()} | failed | timeout
@@ -176,8 +205,8 @@ Not executed:
   the request; nothing was sent. The global common address is a bad value too.
 - `not_active` — data transfer was not started; nothing was sent.
 - `busy` — another request of this type to this address is still running.
-- `not_sent` — it could not be sent in time, or `switch/2` was just stopping data
-  transfer.
+- `not_sent` — it could not be sent in time, or `switch/2` or `set_role/2` was just
+  stopping data transfer.
 - `{rejected, Cot}` — refused by the station: `act_con` or `deact_con` for a
   negative confirmation, or the reason given, such as `unknown_ioa`.
 - `{select_failed, Reason}` — the select of `select_and_execute` failed for
@@ -188,8 +217,8 @@ Not known, the command may have been executed or may still be:
 - `timeout` — no answer.
 - `not_terminated` — confirmed, but its end was not reported in time. Some
   stations never do, see `until` in `t:command/0`.
-- `outcome_unknown` — the connection was lost or left by `switch/2`, or the client
-  stopped, before the answer.
+- `outcome_unknown` — the connection was lost, data transfer stopped by `switch/2`
+  or `set_role/2`, or the client stopped, before the answer.
 - `failed` — confirmed, but then ended with a negative report.
 """.
 -type request_error() :: iec60870_client_config:reason()
@@ -204,10 +233,22 @@ Why `switch/2` did not succeed:
 
 - `unknown_endpoint` — not one of the configured endpoints.
 - `not_connected` — it has no open connection. Nothing was changed.
+- `standby` — the client has the role `standby`, or was given it before data
+  transfer was started on the endpoint.
 - `failed` — its connection was lost before data transfer had started. The client
   goes on with any endpoint that is open, usually the one used before.
 """.
--type switch_error() :: unknown_endpoint | not_connected | failed.
+-type switch_error() :: unknown_endpoint | not_connected | standby | failed.
+
+-doc """
+Why `set_role/2` did not succeed:
+
+- `superseded` — the role was set to `active` again before data transfer had
+  stopped. It goes on, or starts again.
+- `failed` — the client stopped, or its process crashed, meanwhile. If it still
+  runs, set the role again.
+""".
+-type role_error() :: superseded | failed.
 
 -doc """
 A command to one information object.
@@ -480,6 +521,27 @@ commands before switching.
 switch(Client, Endpoint) when is_map(Endpoint) ->
     iec60870_client_group:switch(process(Client, client_group, iec60870_client_group),
                                  Endpoint).
+
+-doc """
+Set whether this client may start data transfer, see "Several nodes" above.
+
+`standby` stops it and returns once the station has confirmed that; another node
+may then start it. The connections stay open. If the station does not confirm
+within `t1`, the connection is closed and opened again, and the answer is `ok` as
+well. If data transfer is just being started, that is waited for first, up to
+another `t1`. What still runs ends as with `switch/2`; a switch under way ends
+with `{error, standby}`.
+
+`active` returns at once, whether or not the station can be reached: data transfer
+starts as soon as a connection is open, on the first open one in the order of the
+configuration. `c:connection_event/2` tells when.
+
+May be called from a callback, then with the client's name rather than its pid.
+""".
+-spec set_role(client_ref(), iec60870_client_config:role()) -> ok | {error, role_error()}.
+set_role(Client, Role) when Role =:= active; Role =:= standby ->
+    iec60870_client_group:set_role(process(Client, client_group, iec60870_client_group),
+                                   Role).
 
 -doc "A snapshot of the client's connections, for monitoring.".
 -spec info(client_ref()) -> info().

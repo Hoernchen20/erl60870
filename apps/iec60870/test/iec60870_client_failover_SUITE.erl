@@ -1,4 +1,4 @@
-%%% A client (`iec60870_client') with two endpoints: failover and planned switch
+%%% A client (`iec60870_client') with two endpoints: failover, planned switch, role
 %%% (docs/DESIGN.md section 14). Group `server' runs against this library's own
 %%% server, each endpoint behind an `iec60870_test_proxy' of its own; group `raw'
 %%% against a `gen_tcp' station with one address, to which the client connects
@@ -16,11 +16,15 @@
          init_per_testcase/2, end_per_testcase/2]).
 -export([only_one_started/1, starts_without_the_first/1, fails_over/1,
          frozen_link_fails_over/1, no_failback/1, standby_lost/1, all_lost/1,
-         switches/1, switch_refused/1, switch_ends_command/1, ctl_crash_keeps_links/1]).
+         switches/1, switch_refused/1, switch_ends_command/1, ctl_crash_keeps_links/1,
+         group_crash_keeps_role/1, role_set_in_init/1]).
 -export([switch_waits_for_confirmation/1, unconfirmed_start_moves_on/1,
          unconfirmed_stop_moves_on/1, old_link_lost_during_switch/1,
          target_lost_during_switch/1, target_refuses_start/1, switches_in_turn/1,
          not_sent_during_switch/1, stop_during_switch/1]).
+-export([standby_starts_nothing/1, standby_waits_for_confirmation/1,
+         standby_unconfirmed/1, standby_while_starting/1, standby_ends_switch/1,
+         standby_superseded/1, standby_reconnects/1, stop_during_set_role/1]).
 
 -import(iec60870_client_test_cb, [next/0, quiet/0]).
 
@@ -40,11 +44,15 @@ all() ->
 groups() ->
     [{server, [only_one_started, starts_without_the_first, fails_over,
                frozen_link_fails_over, no_failback, standby_lost, all_lost,
-               switches, switch_refused, switch_ends_command, ctl_crash_keeps_links]},
+               switches, switch_refused, switch_ends_command, ctl_crash_keeps_links,
+               group_crash_keeps_role, role_set_in_init]},
      {raw, [switch_waits_for_confirmation, unconfirmed_start_moves_on,
             unconfirmed_stop_moves_on, old_link_lost_during_switch,
             target_lost_during_switch, target_refuses_start, switches_in_turn,
-            not_sent_during_switch, stop_during_switch]}].
+            not_sent_during_switch, stop_during_switch,
+            standby_starts_nothing, standby_waits_for_confirmation,
+            standby_unconfirmed, standby_while_starting, standby_ends_switch,
+            standby_superseded, standby_reconnects, stop_during_set_role]}].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(iec60870),
@@ -241,6 +249,32 @@ ctl_crash_keeps_links(Config) ->
     Connections = connections(Config),
     ok = iec60870_client:switch(?config(name, Config), Standby).
 
+%% The configured role is `active': falling back to it would start data transfer
+%% behind the back of the node that has taken over.
+group_crash_keeps_role(Config) ->
+    Name = ?config(name, Config),
+    {Active, _} = start(Config),
+    ok = iec60870_client:set_role(Name, standby),
+    {deactivated, Active} = next(),
+    exit(group(Config), kill),
+    init = next(),
+    [_, _] = [{connected, _, _} = next() || _ <- [1, 2]],
+    [connected, connected] = states(Config, ?config(endpoints, Config)),
+    {error, standby} = iec60870_client:switch(Name, hd(?config(endpoints, Config))),
+    ok = quiet(),
+    ok = iec60870_client:set_role(Name, active),
+    {activated, _} = next().
+
+%% Before the first connection is opened, and from within the client.
+role_set_in_init(Config) ->
+    Name = ?config(name, Config),
+    Callback = {iec60870_client_test_cb, {set_role, Name, standby, self()}},
+    ok = start_client(Config, #{callback => Callback}),
+    [_, _] = [{connected, _, _} = next() || _ <- [1, 2]],
+    [connected, connected] = states(Config, ?config(endpoints, Config)),
+    {error, standby} = iec60870_client:switch(Name, hd(?config(endpoints, Config))),
+    ok = quiet().
+
 %%%===================================================================
 %%% Against a raw station
 %%%===================================================================
@@ -347,6 +381,102 @@ stop_during_switch(Config) ->
     ok = iec60870:stop_client(?config(name, Config)),
     {error, failed} = result(Caller).
 
+standby_starts_nothing(Config) ->
+    Name = ?config(name, Config),
+    ok = start_client(Config, #{role => standby, on_activated => []}),
+    {{_, S1} = L1, {_, S2} = L2} = accept_both(Config),
+    ok = ping(S1),
+    ok = ping(S2),
+    {error, not_active} = iec60870_client:test(Name, 1),
+    [First, Second] = ?config(endpoints, Config),
+    {error, standby} = iec60870_client:switch(Name, Second),
+    {error, unknown_endpoint} = iec60870_client:switch(Name, #{}),
+    ok = iec60870_client:set_role(Name, standby),
+    ok = iec60870_client:set_role(Name, active),
+    ok = confirm_start(lists:keyfind(First, 1, [L1, L2])),
+    ok = iec60870_client:set_role(Name, active),
+    ok = ping(S1),
+    ok = ping(S2).
+
+%% The other node starts data transfer after this call has returned.
+standby_waits_for_confirmation(Config) ->
+    {{_, SA} = A, {_, SB}} = start_raw(Config, #{}),
+    Caller = set_role(standby, Config),
+    {u, stopdt_act} = recv_frame(SA),
+    ok = ping(SB),
+    ok = still_waiting(Caller),
+    ok = stopped(A),
+    ok = result(Caller),
+    ok = ping(SA),
+    ok = ping(SB).
+
+standby_unconfirmed(Config) ->
+    {{A, SA}, {_, SB}} =
+        start_raw(Config, #{params => ?SHORT_T1, reconnect => never()}),
+    Caller = set_role(standby, Config),
+    {u, stopdt_act} = recv_frame(SA),
+    {down, A, t1_timeout} = next(),
+    ok = result(Caller),
+    ok = ping(SB).
+
+%% One station confirms STARTDT afterwards, the other never does.
+standby_while_starting(Config) ->
+    ok = start_client(Config, #{params => ?SHORT_T1, reconnect => never(),
+                                on_activated => []}),
+    {{A, SA}, {_, SB} = B} = accept_both(Config),
+    {u, startdt_act} = recv_frame(SA),
+    First = request_role(standby, Config),
+    {down, A, t1_timeout} = next(),
+    {reply, ok} = gen_statem:receive_response(First, 5000),
+    ok = ping(SB),
+    ok = iec60870_client:set_role(?config(name, Config), active),
+    {u, startdt_act} = recv_frame(SB),
+    Second = request_role(standby, Config),
+    ok = started(B),
+    {u, stopdt_act} = recv_frame(SB),
+    ok = stopped(B),
+    {reply, ok} = gen_statem:receive_response(Second, 5000),
+    ok = ping(SB).
+
+standby_ends_switch(Config) ->
+    {{_, SA} = Active, {B, SB}} = start_raw(Config, #{}),
+    Switch = switch(B, Config),
+    {u, stopdt_act} = recv_frame(SA),
+    Role = set_role(standby, Config),
+    {error, standby} = result(Switch),
+    ok = still_waiting(Role),
+    ok = stopped(Active),
+    ok = result(Role),
+    ok = ping(SB).
+
+%% Its caller must not take data transfer for stopped.
+standby_superseded(Config) ->
+    {{_, SA} = Active, {_, _} = Standby} = start_raw(Config, #{}),
+    Caller = set_role(standby, Config),
+    {u, stopdt_act} = recv_frame(SA),
+    ok = iec60870_client:set_role(?config(name, Config), active),
+    {error, superseded} = result(Caller),
+    ok = stopped(Active),
+    [First, _] = ?config(endpoints, Config),
+    ok = confirm_start(lists:keyfind(First, 1, [Active, Standby])).
+
+standby_reconnects(Config) ->
+    ok = start_client(Config, #{role => standby}),
+    {{A, SA}, {_, SB}} = accept_both(Config),
+    ok = gen_tcp:close(SA),
+    {down, A, peer_closed} = next(),
+    {ok, New} = gen_tcp:accept(?config(listener, Config), 5000),
+    {connected, A, _} = next(),
+    ok = ping(New),
+    ok = ping(SB).
+
+stop_during_set_role(Config) ->
+    {{_, SA}, _} = start_raw(Config, #{}),
+    Caller = set_role(standby, Config),
+    {u, stopdt_act} = recv_frame(SA),
+    ok = iec60870:stop_client(?config(name, Config)),
+    {error, failed} = result(Caller).
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
@@ -416,6 +546,18 @@ stopped({Endpoint, S}) ->
 
 switch(Endpoint, Config) ->
     async(fun() -> iec60870_client:switch(?config(name, Config), Endpoint) end).
+
+set_role(Role, Config) ->
+    async(fun() -> iec60870_client:set_role(?config(name, Config), Role) end).
+
+%% As set_role/2, but certain to have been received when this returns.
+request_role(Role, Config) ->
+    Request = gen_statem:send_request(group(Config), {set_role, Role}),
+    _ = iec60870_client:info(?config(name, Config)),
+    Request.
+
+group(Config) ->
+    iec60870_registry:whereis_name({client_group, ?config(name, Config)}).
 
 proxy(Endpoint, Config) -> maps:get(Endpoint, ?config(proxies, Config)).
 down(Endpoint, Config) -> iec60870_test_proxy:down(proxy(Endpoint, Config)).

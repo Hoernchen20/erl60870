@@ -11,6 +11,7 @@ minimal() ->
 defaults_test() ->
     ?assertEqual({ok, #{endpoints => [#{host => {10, 0, 0, 5}, port => 2404}],
                         transport => {tcp, []},
+                        role => active,
                         params => #{},
                         common_addresses => [1],
                         on_activated => [interrogation],
@@ -27,6 +28,7 @@ everything_test() ->
                           transport => {tcp, [{buffer, 4096}]},
                           params => #{k => 6, w => 4, orig_addr => 3},
                           on_activated => [],
+                          role => standby,
                           interrogation_timeout => 5000,
                           reconnect => #{max => 5000}},
     ?assertMatch({ok, #{endpoints := [#{host := "rtu7.example", port := 2405,
@@ -34,6 +36,7 @@ everything_test() ->
                         transport := {tcp, [{buffer, 4096}]},
                         params := #{k := 6, w := 4, orig_addr := 3},
                         on_activated := [],
+                        role := standby,
                         interrogation_timeout := 5000,
                         reconnect := #{min := 1000, max := 5000}}},
                  iec60870_client_config:new(Config)).
@@ -72,6 +75,7 @@ rejected_test_() ->
              {transport, ssl},
              {transport, {tls, #{}}},
              {command_timeout, 0},
+             {role, passive},
              {common_addresses, []},
              {common_addresses, [1, 1]},
              {common_addresses, [70000]},

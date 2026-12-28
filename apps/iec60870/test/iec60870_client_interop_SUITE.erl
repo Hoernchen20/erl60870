@@ -22,7 +22,8 @@
          conn_interrogate/1, conn_restart_keeps_sequence/1,
          conn_orderly_switchover/1, conn_outside_group_closed/1]).
 -export([client_interrogates/1, client_reconnects/1, client_rejected_station/1, client_commands/1,
-         client_system_functions/1, client_fails_over/1, client_switches/1]).
+         client_system_functions/1, client_fails_over/1, client_switches/1,
+         client_hands_over/1]).
 
 -define(IP1, {127, 0, 0, 1}).
 -define(IP2, {127, 0, 0, 2}).
@@ -38,7 +39,8 @@ all() ->
      conn_interrogate, conn_restart_keeps_sequence, conn_orderly_switchover,
      conn_outside_group_closed,
      client_interrogates, client_reconnects, client_rejected_station, client_commands,
-     client_system_functions, client_fails_over, client_switches].
+     client_system_functions, client_fails_over, client_switches,
+     client_hands_over].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(iec60870),
@@ -55,6 +57,7 @@ init_per_testcase(_TC, Config) ->
 
 %% The slave's port is owned by the test case process and closes with it.
 end_per_testcase(TC, _Config) ->
+    ok = iec60870:stop_client({TC, other}),
     iec60870:stop_client(TC).
 
 %%%===================================================================
@@ -270,6 +273,37 @@ client_switches(Config) ->
     [active, connected] =
         lists:sort([S || #{state := S} <- iec60870_client:info(?FUNCTION_NAME)]).
 
+%% Two clients with one address each, as on two nodes. Leadership goes there and
+%% back, with an event while nobody has it; the slave closes neither link.
+client_hands_over(Config) ->
+    Slave = start_slave(Config),
+    Port = iec60870_interop_slave:port(Slave),
+    Clients = [{?FUNCTION_NAME, ?IP1}, {{?FUNCTION_NAME, other}, ?IP2}],
+    [A, B] =
+        [begin
+             E = #{host => ?IP1, port => Port, local_ip => Ip},
+             {ok, _} = iec60870:start_client(
+                         Name, #{endpoints => [E], common_addresses => [1],
+                                 role => standby,
+                                 reconnect => #{min => 60000, max => 60000},
+                                 callback => {iec60870_client_test_cb,
+                                              {endpoints, self()}}}),
+             init = iec60870_client_test_cb:next(),
+             {connected, E, _} = iec60870_client_test_cb:next(),
+             {Name, E}
+         end || {Name, Ip} <- Clients],
+    _ = client_leads(A),
+    [begin
+         ok = iec60870_client:set_role(From, standby),
+         {deactivated, FromE} = iec60870_client_test_cb:next(),
+         ok = iec60870_interop_slave:spontaneous(Slave, Ioa, true),
+         Calls = client_leads(To),
+         [_] = [event || {points, [{{1, I}, _}], #{cot := spontaneous}} <- Calls,
+                         I =:= Ioa],
+         [#{state := connected}] = iec60870_client:info(From)
+     end || {{From, FromE}, To, Ioa} <- [{A, B, 101}, {B, A, 102}]],
+    ok = iec60870_client_test_cb:quiet().
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
@@ -291,6 +325,11 @@ start_client(Name, Port) ->
                         callback => {iec60870_client_test_cb, self()}}),
     init = iec60870_client_test_cb:next(),
     ok.
+
+client_leads({Name, Endpoint}) ->
+    ok = iec60870_client:set_role(Name, active),
+    {activated, Endpoint} = iec60870_client_test_cb:next(),
+    client_calls_until({interrogation, 1, 20, ok}).
 
 %% A client with two addresses in the slave's group, each behind a proxy, once it
 %% has interrogated: `{Active, Standby, #{Endpoint => Proxy}}'.
