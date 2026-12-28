@@ -402,7 +402,8 @@ parameters(Config) ->
     ok = iec60870_client:activate_parameter(Name, Activation),
     {activate_parameter, 1, 200, act_deact_persistent_cyclic} =
         iec60870_client_test_station:next(),
-    %% the station's callback is not asked: it could take it for an activation
+    %% the station has no deactivate_parameter/4, and must not take it for an
+    %% activation
     {error, {rejected, deact_con}} =
         iec60870_client:activate_parameter(Name, Activation#{action => deactivate}),
     ok = iec60870_client_test_station:quiet().

@@ -556,15 +556,42 @@ activate_parameter(_Asdu, _Conn, State) ->
     %% malformed P_AC — not exactly one object
     {noreply, State}.
 
-%% IEC 60870-5-101, 7.3.5 lists COT 8 and 9 for type 113. Always refused:
-%% `activate_parameter/4' is not told the cause, so a callback would take the
-%% deactivation for an activation.
-deactivate_parameter(#asdu{objects = [_]} = Asdu, Conn, State) ->
-    send_to(Conn, Asdu#asdu{cot = deact_con, negative = true}),
-    {noreply, State};
+%% IEC 60870-5-101, 7.3.5 lists COT 8 and 9 for type 113.
+deactivate_parameter(#asdu{coa = Coa, objects = [#object{ioa = Ioa, value = Qpa}]} = Asdu,
+                     Conn, #state{coas = Coas} = State) ->
+    case lists:member(Coa, Coas) of
+        false ->
+            send_to(Conn, Asdu#asdu{cot = deact_con, negative = true}),
+            {noreply, State};
+        true ->
+            case call_deactivate_parameter(Coa, Ioa, Qpa, State) of
+                {ok, State1} ->
+                    send_to(Conn, Asdu#asdu{cot = deact_con, negative = false}),
+                    {noreply, State1};
+                {error, Cot, State1} ->
+                    send_to(Conn, Asdu#asdu{cot = neg_cot(Cot, deact_con), negative = true}),
+                    {noreply, State1}
+            end
+    end;
 deactivate_parameter(_Asdu, _Conn, State) ->
     %% malformed P_AC — not exactly one object
     {noreply, State}.
+
+%% No callback module, or one that doesn't opt into `deactivate_parameter/4':
+%% rejected by default. Never falls back to `activate_parameter/4', which would
+%% take the deactivation for an activation.
+call_deactivate_parameter(_Coa, _Ioa, _Qpa, #state{cb_mod = undefined} = State) ->
+    {error, deact_con, State};
+call_deactivate_parameter(Coa, Ioa, Qpa, #state{cb_mod = CbMod, cb_state = CbState} = State) ->
+    case erlang:function_exported(CbMod, deactivate_parameter, 4) of
+        false ->
+            {error, deact_con, State};
+        true ->
+            case CbMod:deactivate_parameter(Coa, Ioa, Qpa, CbState) of
+                {ok, CbState1} -> {ok, State#state{cb_state = CbState1}};
+                {error, Cot, CbState1} -> {error, Cot, State#state{cb_state = CbState1}}
+            end
+    end.
 
 %% No callback module, or one that doesn't opt into `activate_parameter/4':
 %% rejected by default — same reasoning as commands (unsafe to no-op).
@@ -738,13 +765,16 @@ resolve_command(Ref, Result, #state{pending = Pending} = State) ->
     end.
 
 %% A rejection/error `Cot' the callback supplied must be a valid COT; fall
-%% back to a plain `act_con' rather than let a misbehaving callback crash the
-%% connection on encode.
+%% back to a plain `act_con' (`deact_con' for a deactivation) rather than let a
+%% misbehaving callback crash the connection on encode.
 neg_cot(Cot) ->
+    neg_cot(Cot, act_con).
+
+neg_cot(Cot, Default) ->
     try iec60870_cot:to_int(Cot) of
         _ -> Cot
     catch
-        error:_ -> act_con
+        error:_ -> Default
     end.
 
 %%%===================================================================
