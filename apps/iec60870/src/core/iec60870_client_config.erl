@@ -8,7 +8,10 @@ retried for ever.
 
 -export([new/1, endpoint/2, is_station_address/2]).
 
--export_type([config/0, endpoint/0, reason/0]).
+-export_type([config/0, endpoint/0, reason/0, role/0]).
+
+-doc "Whether the client may start data transfer, see `iec60870_client:set_role/2`.".
+-type role() :: active | standby.
 
 -doc """
 Where to connect: `host` is an IP address or a host name, `port` defaults to
@@ -22,6 +25,7 @@ groups by peer address identifies the client by it.
 -doc "A checked configuration. The keys are explained in `m:iec60870_client`.".
 -type config() :: #{endpoints := [endpoint(), ...],
                     transport := {tcp | tls, Options :: [term()]},
+                    role := role(),
                     params := map(),
                     common_addresses := [0..65534, ...],
                     on_activated := [interrogation],
@@ -34,7 +38,7 @@ groups by peer address identifies the client by it.
                 | {unknown_key, Key :: term()}
                 | {bad_value, Key :: atom(), Value :: term()}.
 
--define(KEYS, [name, endpoints, transport, params, common_addresses, on_activated,
+-define(KEYS, [name, endpoints, transport, role, params, common_addresses, on_activated,
                interrogation_timeout, command_timeout, reconnect, callback]).
 -define(PARAMS, [k, w, t0, t1, t2, t3, max_outbox, cot_size, coa_size, ioa_size,
                  orig_addr]).
@@ -50,6 +54,7 @@ new(Config) when is_map(Config) ->
         {ok, Endpoints} ?= required(endpoints, Config),
         {ok, Checked} ?= check(endpoints, Endpoints,
                                fun(V) -> endpoints(V, Protocol) end),
+        {ok, Role} ?= check(role, maps:get(role, Config, active), fun role/1),
         {ok, Params} ?= check(params, maps:get(params, Config, #{}), fun params/1),
         {ok, Coas0} ?= required(common_addresses, Config),
         CoaSize = maps:get(coa_size, Params, 2),
@@ -69,7 +74,7 @@ new(Config) when is_map(Config) ->
         {ok, Callback} ?= check(callback, Callback0,
                                 fun({M, _} = V) when is_atom(M) -> {ok, V};
                                    (_) -> error end),
-        {ok, #{endpoints => Checked, transport => Transport,
+        {ok, #{endpoints => Checked, transport => Transport, role => Role,
                params => Params, common_addresses => Coas,
                on_activated => OnActivated, interrogation_timeout => Timeout,
                command_timeout => CommandTimeout,
@@ -155,6 +160,9 @@ tls_opts({tls, Opts0}) ->
         [] when NeedsCa, not HasCa -> {error, {missing, cacertfile}};
         [] -> {ok, {tls, Opts}}
     end.
+
+role(Role) when Role =:= active; Role =:= standby -> {ok, Role};
+role(_) -> error.
 
 params(Params) when is_map(Params) ->
     ok_if(maps:keys(Params) -- ?PARAMS =:= []

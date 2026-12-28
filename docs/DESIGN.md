@@ -815,9 +815,9 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 to 7 exist: a client on one node over TCP or TLS, with commands, system
-functions, and failover and planned switch between several endpoints. What is
-said about several nodes is the agreed plan, not a description of code.
+Steps 1 to 8 exist: a client over TCP or TLS, with commands, system functions,
+failover and planned switch between several endpoints, and a role for running it
+on several nodes. User documentation and an example are missing.
 
 ### Topology
 
@@ -884,6 +884,40 @@ each connection is kept beside them.
 - **Accepted limitation:** a standby whose link has just died still counts as
   open until TESTFR notices. STARTDT on it then costs up to t1 before the next
   one is tried.
+
+### Several nodes
+
+Every node runs a client, and only the leader's may send STARTDT: `role => active
+| standby` in the configuration (default `active`), `set_role/2` afterwards.
+Electing the leader is the application's job. The clients do not know each other
+and need no Erlang distribution.
+
+- **A standby** opens and supervises its connections like any other client. The
+  group stays in `idle`; `switch/2` answers `{error, standby}`.
+- **`set_role(standby)`** sends STOPDT and returns once that is confirmed, or the
+  connection is closed after t1. Then the other node may start: lib60870 closes
+  the old connection on a STARTDT without it.
+- **It takes effect at once, also while data transfer is being started or
+  stopped**, unlike a switch, which is postponed. With stations that accept
+  connections but do not confirm STARTDT one attempt follows the other, and a
+  postponed call would never have its turn. An attempt under way is waited for,
+  a switch under way ends with `{error, standby}`.
+- **`set_role(active)`** returns at once, since the station may be out of reach
+  for long. It chooses the first open endpoint as configured. The rule to try
+  the last one last (`iec60870_endpoint:choose/3`) is for endpoints that failed,
+  and this one was stopped on purpose.
+- If `active` comes while a caller still waits for `standby`, that caller gets
+  `{error, superseded}`: `ok` would tell it that another node may start.
+- **The role survives a crash of the group process**, in a table owned by
+  `iec60870_client_sup`. Falling back to the configured role would start data
+  transfer on a node that has handed over. A restart of the whole client does
+  begin with the configured one, so the documentation recommends
+  `role => standby` with several nodes. `set_role/2` also works in the callback's
+  `init/1`, before anything is opened.
+- **Accepted limitation:** two active clients are not noticed. Our server feeds
+  the newer one and keeps both connections (section 5). lib60870 closes the older
+  one, which connects and takes over again, with the growing reconnect delay
+  between the turns.
 
 ### Behaviour of each connection
 
@@ -991,9 +1025,7 @@ is known. The control process goes on meanwhile and keeps the timeout
 - Commands are never queued for a later connection or repeated: without a
   started connection they fail with `not_active`, and if the connection is
   lost while one is outstanding, with `outcome_unknown`.
-- Across nodes, every node connects and only the leader sends STARTDT. The
-  library offers the switch (`role => active | standby`, `set_role/2`);
-  electing the leader is the application's job.
+- Across nodes, every node connects and only the leader sends STARTDT.
 - Accepted limitation: an I-frame may be acknowledged before the callback has
   processed it, so a node crash can lose those events.
 
@@ -1036,5 +1068,8 @@ is known. The control process goes on meanwhile and keeps the timeout
    against our own server with TLS 1.2 and 1.3, including failover, switch and
    the refusals. Not tested against lib60870, which the interop suites build
    without TLS.
-8. `set_role/2`, tested with two nodes.
+8. **`set_role/2` (done):** `iec60870_client_nodes_SUITE` runs a client on each
+   of two nodes against our server: handover, a node that dies, two active at
+   once. The details are in `iec60870_client_failover_SUITE`, and
+   `client_hands_over` runs two clients, on one node, against lib60870.
 9. User documentation and an example.

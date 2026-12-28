@@ -1,7 +1,7 @@
 %%% `iec60870_client' callback module that reports every call to a test process
 %%% as `{cb, Call}', with helpers to wait for them in order. Started with
 %%% `{endpoints, Test}' it reports connection events as they are, with their
-%%% endpoint.
+%%% endpoint; with `{set_role, Client, Role, Test}' it sets the role first.
 -module(iec60870_client_test_cb).
 -behaviour(iec60870_client).
 
@@ -12,6 +12,9 @@
 
 init(fail) ->
     error(told_to_fail);
+init({set_role, Client, Role, Test}) ->
+    ok = iec60870_client:set_role(Client, Role),
+    init({endpoints, Test});
 init({endpoints, Test} = State) when is_pid(Test) ->
     report(init, State);
 init(Test) when is_pid(Test) ->
