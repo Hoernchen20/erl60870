@@ -4,11 +4,11 @@ Which ASDU type IDs this library implements today, and over which side of
 which companion standard. Type ID numbers are shared between IEC 60870-5-101
 and -104 — both name the same ASDU on the wire — so one table covers both.
 
-Current status, in one line: a 104 **server** implements the full v1 type set
+Current status, in short: a 104 **server** implements the full v1 type set
 below end to end (see [docs/DESIGN.md](DESIGN.md) section 10 for the encoding
-decisions behind it). The 104 **client** is in development: it supports the
-same types, also over TLS and with redundant connections from one or several
-nodes ([docs/DESIGN.md](DESIGN.md) section 14). **101** is not implemented yet
+decisions behind it). The 104 **client** supports the same types, also over TLS
+and with redundant connections from one or several nodes
+([docs/DESIGN.md](DESIGN.md) section 14); it is newer than release 0.3.2. **101** is not implemented yet
 — see the [README roadmap](../README.md#roadmap) — and will reuse the same ASDU
 codec (`iec60870_asdu`, `iec60870_type`).
 
