@@ -662,8 +662,9 @@ run_execute(Asdu, Cmd, Conn, State) ->
             send_to(Conn, iec60870_command:mirror(Asdu, act_term, false)),
             {noreply, State1};
         {async, Ref, #state{pending = Pending} = State1} ->
-            send_to(Conn, iec60870_command:mirror(Asdu, act_con, false)),
+            %% bound first: whoever sees the act_con may resolve `Ref' at once
             ok = iec60870_registry:bind_command(Ref, self()),
+            send_to(Conn, iec60870_command:mirror(Asdu, act_con, false)),
             Pending1 = Pending#{Ref => #{asdu => Asdu, conn => Conn}},
             {noreply, State1#state{pending = Pending1}}
     end.
