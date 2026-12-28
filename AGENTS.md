@@ -26,6 +26,9 @@ rebar3 ct --suite=apps/iec60870/test/iec60870_server_SUITE
 - `iec60870_interop_SUITE` downloads and builds lib60870 on first use. It
   *skips* when the toolchain or network is missing, so check for skips before
   saying interop was tested.
+- Runtime dependencies are listed in `rebar.config` and in
+  `apps/iec60870/rebar.config`; users of the library get only the second.
+  `.github/install_test.sh` installs the last commit into an empty project.
 
 ## Layout
 
