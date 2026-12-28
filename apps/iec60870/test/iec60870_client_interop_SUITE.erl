@@ -22,7 +22,7 @@
          conn_interrogate/1, conn_restart_keeps_sequence/1,
          conn_orderly_switchover/1, conn_outside_group_closed/1]).
 -export([client_interrogates/1, client_reconnects/1, client_rejected_station/1, client_commands/1,
-         client_system_functions/1]).
+         client_system_functions/1, client_fails_over/1, client_switches/1]).
 
 -define(IP1, {127, 0, 0, 1}).
 -define(IP2, {127, 0, 0, 2}).
@@ -38,7 +38,7 @@ all() ->
      conn_interrogate, conn_restart_keeps_sequence, conn_orderly_switchover,
      conn_outside_group_closed,
      client_interrogates, client_reconnects, client_rejected_station, client_commands,
-     client_system_functions].
+     client_system_functions, client_fails_over, client_switches].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(iec60870),
@@ -242,6 +242,34 @@ client_system_functions(Config) ->
                                          value => 1.5, kind => threshold_value}),
     _ = iec60870_interop_slave:expect(Slave, "PARAM 1 200 1.5").
 
+%% The link of the started client address dies without the slave noticing: it
+%% still takes that connection for the active one when STARTDT comes on the other.
+client_fails_over(Config) ->
+    Slave = start_slave(Config),
+    {Active, Standby, Proxies} = redundant_client(?FUNCTION_NAME, Slave),
+    #{Active := Proxy} = Proxies,
+    ok = iec60870_test_proxy:freeze(Proxy),
+    ok = iec60870_interop_slave:spontaneous(Slave, 101, true),
+    {down, Active, t1_timeout} = iec60870_client_test_cb:next(),
+    {activated, Standby} = iec60870_client_test_cb:next(),
+    Calls = client_calls_until({interrogation, 1, 20, ok}),
+    [_] = [event || {points, [{{1, 101}, _}], #{cot := spontaneous}} <- Calls].
+
+%% Both links survive a switch there and back, and no event is lost or repeated.
+client_switches(Config) ->
+    Slave = start_slave(Config),
+    {A, B, _} = redundant_client(?FUNCTION_NAME, Slave),
+    [begin
+         ok = iec60870_client:switch(?FUNCTION_NAME, To),
+         {deactivated, From} = iec60870_client_test_cb:next(),
+         {activated, To} = iec60870_client_test_cb:next(),
+         _ = client_calls_until({interrogation, 1, 20, ok}),
+         ok = iec60870_interop_slave:spontaneous(Slave, Ioa, true),
+         {points, [{{1, Ioa}, _}], #{cot := spontaneous}} = iec60870_client_test_cb:next()
+     end || {From, To, Ioa} <- [{A, B, 101}, {B, A, 102}]],
+    [active, connected] =
+        lists:sort([S || #{state := S} <- iec60870_client:info(?FUNCTION_NAME)]).
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
@@ -263,6 +291,32 @@ start_client(Name, Port) ->
                         callback => {iec60870_client_test_cb, self()}}),
     init = iec60870_client_test_cb:next(),
     ok.
+
+%% A client with two addresses in the slave's group, each behind a proxy, once it
+%% has interrogated: `{Active, Standby, #{Endpoint => Proxy}}'.
+redundant_client(Name, Slave) ->
+    Proxies = maps:from_list(
+                [begin
+                     {ok, Proxy} = iec60870_test_proxy:start_link(
+                                     #{port => iec60870_interop_slave:port(Slave),
+                                       local_ip => Ip}),
+                     {#{host => ?IP1, port => iec60870_test_proxy:port(Proxy)}, Proxy}
+                 end || Ip <- [?IP1, ?IP2]]),
+    {ok, _} = iec60870:start_client(
+                Name, #{endpoints => maps:keys(Proxies),
+                        common_addresses => [1],
+                        %% no attempt to reopen a link within a case
+                        reconnect => #{min => 60000, max => 60000},
+                        params => #{t1 => 1000, t2 => 300, t3 => 500},
+                        callback => {iec60870_client_test_cb, {endpoints, self()}}}),
+    Calls = client_calls_until({interrogation, 1, 20, ok}),
+    [Active] = [E || {activated, E} <- Calls],
+    [Standby] = maps:keys(Proxies) -- [Active],
+    case [E || {connected, E, _} <- Calls, E =:= Standby] of
+        [_] -> ok;
+        [] -> {connected, Standby, _} = iec60870_client_test_cb:next()
+    end,
+    {Active, Standby, Proxies}.
 
 client_calls_until(Last) ->
     case iec60870_client_test_cb:next() of

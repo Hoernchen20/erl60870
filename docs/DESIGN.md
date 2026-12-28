@@ -809,9 +809,9 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 to 5 exist: a client with one endpoint over plain TCP, with commands
-and system functions. What is said about several endpoints and nodes is the
-agreed plan, not a description of code.
+Steps 1 to 6 exist: a client on one node over plain TCP, with commands, system
+functions, and failover and planned switch between several endpoints. What is
+said about several nodes and TLS is the agreed plan, not a description of code.
 
 ### Topology
 
@@ -844,18 +844,48 @@ and a server may share a name.
 - `ctl` dies alone: the connection stays. The new one attaches, is told
   `connected` and `activated` again, and so interrogates again. Events that the
   old one had not processed are lost.
-- The group dies: the next one closes the old connection before it opens
+- The group dies: the next one closes the old connections before it opens
   its own.
 - A callback that keeps crashing ends only this client (`transient` child,
   exit reason `shutdown`), not the other instances.
 
-### Behaviour with one endpoint
+### Several endpoints
+
+`iec60870_client_group` keeps a connection to every endpoint. Its states are
+about the group as a whole, `detached`, `idle`, `{starting, E}`, `{active, E}`
+and `{stopping, E}`, so no more than one endpoint can be started; the state of
+each connection is kept beside them.
+
+- **At the start** the first connection that opens is started. Waiting for the
+  first one configured would cost up to t0 when it cannot be reached.
+- **Failover:** when the connection that is started, or being started or
+  stopped, is lost, the next open one gets STARTDT in the same step
+  (`iec60870_endpoint:choose/3`). If none is open, the first to open does. The
+  lost one is opened again and stays standby.
+- **`switch/2`** sends STOPDT, waits for the confirmation, sends STARTDT to the
+  target, and returns once that is confirmed. If the old connection is lost
+  meanwhile the switch goes on. If the target is lost, the answer is `failed` and
+  the next open connection is started, with two endpoints the old one.
+- A switch asked for while data transfer is being started or stopped waits (it
+  is postponed), so two of them run one after the other.
+- **The control process** ends everything that is outstanding at `deactivated`,
+  as when the connection is lost: commands with `outcome_unknown`,
+  interrogations with `interrupted`. The switch does not wait for them. Between
+  STOPDT and its confirmation data is still passed on, but the connection
+  refuses to send (`not_sent`).
+- Two equal endpoints are refused; they are told apart by their contents only.
+  A host name and its address count as different.
+- **Accepted limitation:** a standby whose link has just died still counts as
+  open until TESTFR notices. STARTDT on it then costs up to t1 before the next
+  one is tried.
+
+### Behaviour of each connection
 
 - The configuration is checked before anything starts; unknown keys are
   refused. A mistake would otherwise look like an unreachable station.
 - Reconnect: the wait doubles from `reconnect.min` to `max`. It starts over only
-  after data transfer has lasted at least `max`; a station that closes each
-  connection soon after STARTDT is not hammered.
+  after data transfer, or standing by, has lasted at least `max`; a station that
+  closes each connection soon after STARTDT is not hammered.
 - One interrogation runs per common address, the next for that address waits.
   Different addresses run side by side, so one that does not answer holds up
   nobody else.
@@ -957,7 +987,7 @@ is known. The control process goes on meanwhile and keeps the timeout
      matched yet.
    - `iec60870_endpoint:choose/3`: the next healthy endpoint after the last one
      tried, so a station that accepts connections but never confirms STARTDT
-     does not block failover. Used from step 6 on.
+     does not block failover.
 4. **Client with one endpoint (done):** supervision, API, callbacks, reconnect,
    interrogation. `iec60870_client_SUITE` runs it against our own server and a
    raw station, the `client_*` cases of `iec60870_client_interop_SUITE` against
@@ -966,7 +996,10 @@ is known. The control process goes on meanwhile and keeps the timeout
    with byte vectors), the cases in `iec60870_client_SUITE` against our server
    (`iec60870_client_test_station` as its callback) and a raw station, and
    `client_commands` / `client_system_functions` against lib60870.
-6. Several endpoints on one node: failover and planned switch.
+6. **Several endpoints on one node (done):** failover and planned switch.
+   `iec60870_client_failover_SUITE` runs them against our server behind two
+   proxies and a raw station, `client_fails_over` and `client_switches` against
+   lib60870.
 7. TLS client defaults.
 8. `set_role/2`, tested with two nodes.
 9. User documentation and an example.

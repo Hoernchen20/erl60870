@@ -35,15 +35,16 @@ How long to wait before reconnecting, in milliseconds: `{Wait, NextDelay}`.
 `Delay` is `min` at first and the `NextDelay` of the previous call after that,
 so the wait doubles up to `max`.
 
-`ActiveMs` is how long data transfer had been started on the lost connection, 0
-if it never was. Only a connection that lasted at least `max` resets the delay:
+`StableMs` is how long the lost connection had been in its last state, either
+data transfer started or standing by; 0 if it never opened or was lost while
+STARTDT was unconfirmed. Only one that lasted at least `max` resets the delay:
 a station that closes each connection soon after STARTDT, for example because
 another controlling station takes over, must not be hammered.
 """.
--spec backoff(Delay, ActiveMs :: non_neg_integer(), Limits) -> {Delay, Delay} when
+-spec backoff(Delay, StableMs :: non_neg_integer(), Limits) -> {Delay, Delay} when
       Delay :: pos_integer(),
       Limits :: #{min := pos_integer(), max := pos_integer()}.
-backoff(_Delay, ActiveMs, #{min := Min, max := Max}) when ActiveMs >= Max ->
+backoff(_Delay, StableMs, #{min := Min, max := Max}) when StableMs >= Max ->
     {Min, min(2 * Min, Max)};
-backoff(Delay, _ActiveMs, #{max := Max}) ->
+backoff(Delay, _StableMs, #{max := Max}) ->
     {Delay, min(2 * Delay, Max)}.
