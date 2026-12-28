@@ -119,11 +119,13 @@ unknown_ca_refused(Config) ->
     {connect_failed, {tls_alert, {unknown_ca, _}}} = refused(Port).
 
 %% The right CA, but a certificate issued to another station.
+%% The alert depends on the OTP release: handshake_failure in 28.0.1,
+%% bad_certificate in later ones. The reason is in the text.
 other_host_refused(Config) ->
     {Station, Client} = ?config(other_host, Config),
     Port = start_server(Config, Station),
     ok = start_client(Config, [Port], Client),
-    {connect_failed, {tls_alert, {handshake_failure, Text}}} = refused(Port),
+    {connect_failed, {tls_alert, {_Alert, Text}}} = refused(Port),
     {match, _} = re:run(Text, "hostname_check_failed").
 
 other_host_named(Config) ->
