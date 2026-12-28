@@ -5,8 +5,8 @@ state machine + default data model / interrogation / spontaneous path +
 commands / select-before-operate / clock sync + redundancy groups / switchover
 replay + TLS transport / 62351-3 defaults + counter interrogation / end-of-init
 / test command / background scan / read command / parameter of measured
-value + docs / `examples/` / interop test vs `lib60870`); the 104 **client**
-is next. Authoritative copy; the published artifact is a rendered snapshot.
+value + docs / `examples/` / interop test vs `lib60870`), and the 104
+**client** (section 14); 101 is next. Authoritative copy; the published artifact is a rendered snapshot.
 
 ## 1. Scope
 
@@ -77,7 +77,8 @@ part of the public surface (user code assembling ASDUs by hand, section 8), and
 
 One subtree per user-created server, grafted either under the library's
 `iec60870_instances_sup` (via `iec60870:start_server/2`) or under the user's own
-supervisor (via `iec60870_server:start_link/1`).
+supervisor (via `iec60870_server:start_link/1`). Clients are started the same way;
+their subtree is in section 14.
 
 ```
 iec60870_sup                     one_for_one, app root
@@ -609,6 +610,22 @@ iec60870:stop_server(my_rtu).
 returns the per-server supervisor for embedding in a user tree;
 `iec60870:start_server/2` puts it under the library.
 
+```erlang
+{ok, Pid} = iec60870:start_client(rtu7, #{
+    endpoints        => [#{host => {10,0,0,5}, local_ip => {10,0,0,1}},
+                         #{host => {10,0,0,5}, local_ip => {10,0,0,2}}],
+    common_addresses => [1],
+    callback         => {my_scada, #{}}
+}).
+
+ok = iec60870_client:command(rtu7, #{type => c_sc_na_1, coa => 1, ioa => 100,
+                                     value => true}).
+iec60870:stop_client(rtu7).
+```
+
+The documentation of `iec60870_client` lists all keys; section 14 has the
+reasons behind them.
+
 ## 10. Type IDs — v1
 
 | Dir | Type IDs |
@@ -810,14 +827,13 @@ the peer certificate.
    `gen_tcp:recv` timeout (line ~614) is tight enough to occasionally lose
    the race under load.
 
-Then: **client** (section 14). Then: **101** (new link layer, same ASDU
+Then: **client** (done, section 14). Then: **101** (new link layer, same ASDU
 layer).
 
-## 14. 104 client (in progress)
+## 14. 104 client (done)
 
-Steps 1 to 8 exist: a client over TCP or TLS, with commands, system functions,
-failover and planned switch between several endpoints, and a role for running it
-on several nodes. User documentation and an example are missing.
+A client over TCP or TLS, with commands, system functions, failover and planned
+switch between several endpoints, and a role for running it on several nodes.
 
 ### Topology
 
@@ -1072,4 +1088,5 @@ is known. The control process goes on meanwhile and keeps the timeout
    of two nodes against our server: handover, a node that dies, two active at
    once. The details are in `iec60870_client_failover_SUITE`, and
    `client_hands_over` runs two clients, on one node, against lib60870.
-9. User documentation and an example.
+9. **User documentation and an example (done):** the README and
+   `examples/simple_scada`, a client for `examples/simple_rtu`.

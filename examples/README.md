@@ -27,6 +27,7 @@ IEC 60870-5-104 test master works, including:
   (`apps/iec60870/test/interop/master_driver.c`; each `rebar3 ct` run of that
   suite compiles it into the run's `priv_dir` under `_build/test/logs/`, and
   it takes `<host> <port> <scenario>`, e.g. `127.0.0.1 2404 interrogate`);
+- `simple_scada` below;
 - `lib60870`'s own `cs104_client` example, built from
   <https://github.com/mz-automation/lib60870>.
 
@@ -37,3 +38,34 @@ To watch a spontaneous update go out immediately instead of waiting up to 5s:
 ```
 
 Stop it with `simple_rtu:stop().`.
+
+## `simple_scada`
+
+A minimal 104 client for `simple_rtu`: it keeps the latest value of each point in
+an ETS table, logs what it receives, and operates the switch with
+select-before-operate. It uses common address 1 and connects to `localhost:2404`.
+
+Start `simple_rtu` first, as above. Then, in the same shell or in a second one:
+
+```
+1> c("examples/simple_scada/simple_scada_callback.erl").
+2> c("examples/simple_scada/simple_scada.erl").
+3> simple_scada:start().
+{ok,<0.140.0>}
+4> simple_scada:values().
+[{{1,100},false,[]},{{1,200},21.5,[]}]
+5> simple_scada:switch(true).
+ok
+```
+
+The log shows the connection, the interrogation, and from then on each change.
+The temperature follows by itself every 5s.
+
+To see it reconnect, stop the station with `simple_rtu:stop().` and start it
+again. Meanwhile `simple_scada:switch(true).` returns `{error,not_active}`, and
+`iec60870_client:info(simple_scada).` shows the state of the connection. The
+client tries again after 1s, then at growing intervals of up to 10s.
+
+For a station elsewhere, use for example
+`simple_scada:start([#{host => {10, 0, 0, 5}}]).`. Stop it with
+`simple_scada:stop().`.
