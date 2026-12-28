@@ -7,10 +7,9 @@ An Erlang/OTP library for the **IEC 60870-5** telecontrol protocol family:
 an **IEC 60870-5-104 server** (controlled station / RTU side) and **client**
 (controlling station / SCADA side).
 
-> **Status: 0.3.2, early release.** The 104 server and client are complete and
+> **Status: 0.4.0, early release.** The 104 server and client are complete and
 > tested against a third-party implementation
-> ([lib60870](https://github.com/mz-automation/lib60870)). The client is newer
-> than 0.3.2 and not in a release yet, see [Installation](#installation).
+> ([lib60870](https://github.com/mz-automation/lib60870)).
 > The public API may still change before 1.0. IEC 60870-5-101 (serial) is not
 > implemented yet (see [Roadmap](#roadmap)).
 
@@ -60,12 +59,9 @@ The OTP application lives in `apps/iec60870`, so use `git_subdir`:
 ```erlang
 {deps, [
     {iec60870, {git_subdir, "https://github.com/Hoernchen20/erl60870.git",
-                {tag, "v0.3.2"}, "apps/iec60870"}}
+                {tag, "v0.4.0"}, "apps/iec60870"}}
 ]}.
 ```
-
-The client is not in v0.3.2. Until the next release, use `{branch, "main"}`
-instead of the tag to get it.
 
 Requires **Erlang/OTP 27 or newer**. The only runtime dependency is `ranch`
 2.x.
@@ -230,7 +226,7 @@ rebar3 ct --suite=apps/iec60870/test/iec60870_interop_SUITE
 - [x] Point removal at runtime: `iec60870_server:remove/2` (0.2.0)
 - [x] Connection peer and state: `connected` event, `iec60870_104_conn:info/1` (0.3.0)
 - [x] IEC 60870-5-104 **client** (controlling station), including TLS and
-      redundant connections (not released yet)
+      redundant connections (0.4.0)
 - [ ] IEC 60870-5-101 (serial link layer on top of the same ASDU layer)
 - [ ] Apply the clock-sync offset to generated timestamps
 - [ ] Publish on Hex
