@@ -26,7 +26,10 @@
 -export([commands/1, command_rejected/1, select_then_execute/1, select_and_execute/1,
          select_then_cancel/1,
          select_refused/1, command_takes_time/1, command_fails/1, counters/1, reads/1,
-         sets_clock/1, tests_station/1, parameters/1, unknown_station_command/1]).
+         sets_clock/1, tests_station/1, parameters/1, parameter_deactivated/1,
+         unknown_station_command/1]).
+%% `iec60870_server' callbacks for parameter_deactivated/1
+-export([init/1, deactivate_parameter/4]).
 -export([command_not_active/1, command_times_out/1, command_not_terminated/1,
          command_connection_lost/1, select_unanswered/1, busy_until_answered/1,
          late_answer_ignored/1, bad_request_not_sent/1, held_up_not_sent/1,
@@ -55,7 +58,8 @@ groups() ->
                failing_callback, info_follows_state,
                commands, command_rejected, select_then_execute, select_and_execute,
                select_then_cancel, select_refused, command_takes_time, command_fails, counters, reads,
-               sets_clock, tests_station, parameters, unknown_station_command]},
+               sets_clock, tests_station, parameters, parameter_deactivated,
+               unknown_station_command]},
      {raw, [no_interrogation_wanted, interrogate_not_active, interrogation_times_out,
             data_extends_timeout, interrogation_interrupted, same_station_in_turn,
             other_station_not_held_up, stale_termination_ignored,
@@ -84,7 +88,7 @@ end_per_group(_Group, _Config) ->
 init_per_testcase(TC, Config) ->
     case ?config(group, Config) of
         server ->
-            {ok, _} = iec60870:start_server(TC, server_config()),
+            {ok, _} = iec60870:start_server(TC, server_config(TC)),
             {ok, Proxy} = iec60870_test_proxy:start_link(
                             #{port => iec60870_server:listener_port(TC)}),
             true = unlink(Proxy),
@@ -106,6 +110,13 @@ end_per_testcase(_TC, Config) ->
             _ = gen_tcp:close(?config(listener, Config)),
             ok
     end.
+
+%% `iec60870_client_test_station' has no deactivate_parameter/4, on purpose: see
+%% parameters/1.
+server_config(parameter_deactivated) ->
+    (server_config())#{callback => {?MODULE, self()}};
+server_config(_TC) ->
+    server_config().
 
 server_config() ->
     #{transport => {tcp, [{ip, ?IP1}, {port, 0}]},
@@ -407,6 +418,21 @@ parameters(Config) ->
     {error, {rejected, deact_con}} =
         iec60870_client:activate_parameter(Name, Activation#{action => deactivate}),
     ok = iec60870_client_test_station:quiet().
+
+parameter_deactivated(Config) ->
+    ok = start_and_interrogate(Config),
+    ok = iec60870_client:activate_parameter(
+           ?config(name, Config), #{coa => 1, ioa => 200, action => deactivate,
+                                    qualifier => act_deact_persistent_cyclic}),
+    {deactivate_parameter, 1, 200, act_deact_persistent_cyclic} =
+        iec60870_client_test_station:next(),
+    ok = iec60870_client_test_station:quiet().
+
+init(Test) -> {ok, Test}.
+
+deactivate_parameter(Coa, Ioa, Qpa, Test) ->
+    Test ! {station, {deactivate_parameter, Coa, Ioa, Qpa}},
+    {ok, Test}.
 
 unknown_station_command(Config) ->
     ok = start_and_interrogate(Config),
