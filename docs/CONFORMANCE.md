@@ -7,7 +7,7 @@ and -104 — both name the same ASDU on the wire — so one table covers both.
 Current status, in one line: a 104 **server** implements the full v1 type set
 below end to end (see [docs/DESIGN.md](DESIGN.md) section 10 for the encoding
 decisions behind it). The 104 **client** is in development: it supports the
-same types, but so far no TLS
+same types, also over TLS; a redundant client on two nodes is still missing
 ([docs/DESIGN.md](DESIGN.md) section 14). **101** is not implemented yet
 — see the [README roadmap](../README.md#roadmap) — and will reuse the same ASDU
 codec (`iec60870_asdu`, `iec60870_type`).
@@ -165,22 +165,24 @@ mechanism.
 
 ## TLS (IEC 62351-3)
 
-Supported for the 104 server (`transport => {tls, SslOpts}`); not yet
-wired for a 104 client or for 101. Defaults filled in by
-`iec60870_tls:server_opts/1` for whichever the caller hasn't already set
+Supported for the 104 server and client (`transport => {tls, SslOpts}`); not yet
+for 101. Defaults filled in by
+`iec60870_tls:server_opts/1` and `client_opts/1` for whichever the caller hasn't already set
 ([docs/DESIGN.md](DESIGN.md) section 11):
 
 | Option | Default |
 |---|---|
 | `versions` | `['tlsv1.2', 'tlsv1.3']` |
 | `verify` | `verify_peer` (mutual auth, the 62351-3 norm) |
-| `fail_if_no_peer_cert` | `true` (only added when `verify` resolves to `verify_peer`) |
+| `fail_if_no_peer_cert` | `true` (server only, and only when `verify` resolves to `verify_peer`) |
 | `ciphers` | AEAD + forward-secret only (TLS 1.3 suites plus ECDHE-\*-GCM/CHACHA20 for 1.2) |
-| `port` | `19998` (the IEC 62351-3 secure-104 convention) |
+| `port` | `19998` (the IEC 62351-3 secure-104 convention); for a client the default `port` of an endpoint |
 
 Caller-supplied options always win, including certificates — there is no
 library default for `cert`/`key`/`cacerts`, so a `tls` listener with none set
-fails to start.
+fails to start. A client without `cacerts`/`cacertfile` does not start either,
+unless it sets `{verify, verify_none}`; it compares the station's certificate
+with the host it connects to.
 
 ## Notes
 

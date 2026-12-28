@@ -815,9 +815,9 @@ layer).
 
 ## 14. 104 client (in progress)
 
-Steps 1 to 6 exist: a client on one node over plain TCP, with commands, system
+Steps 1 to 7 exist: a client on one node over TCP or TLS, with commands, system
 functions, and failover and planned switch between several endpoints. What is
-said about several nodes and TLS is the agreed plan, not a description of code.
+said about several nodes is the agreed plan, not a description of code.
 
 ### Topology
 
@@ -904,6 +904,32 @@ each connection is kept beside them.
 - The global common address is refused, since `iec60870_command:reply/2` cannot
   match the answers.
 - ASDUs with the test bit are passed on with `test => true`.
+
+### TLS
+
+`transport => {tls, SslOpts}` runs the connections over `ranch_ssl`;
+`iec60870_104_conn` needed no change. `iec60870_tls:client_opts/1` fills in the
+`versions`, `verify` and `ciphers` of the server (section 11). We could not check
+these against the text of IEC 62351-3.
+
+- The port of an endpoint defaults to 19998. It is not one of the TLS options:
+  `ssl:connect/3` would bind it locally. `port` and `fail_if_no_peer_cert`, easily
+  copied from a server's configuration, are refused.
+- `verify_peer` without `cacerts` or `cacertfile` is refused at the start: `ssl`
+  would report it on every attempt only. Everything else that is wrong with the
+  options shows as `{connect_failed, _}`, among it a file that cannot be read; it
+  is read again each time, so it may be put right while the client runs.
+- These errors name the option instead of returning the whole `transport`, which
+  may contain a password.
+- **The host is compared with the certificate**, as `ssl` does by default. Without
+  it every station with a certificate of the same CA could stand in for any
+  other. Certificates that do not name the address need
+  `server_name_indication`.
+- A client without a certificate is accepted: whether one is needed is up to the
+  station. With TLS 1.3 the refusal comes after the handshake has ended for the
+  client (section 11), so it may be reported as `connected` followed by `down`.
+  The reconnect delay still grows, as the connection has not lasted.
+- t0 covers the handshake as well as the TCP connection.
 
 ### Commands and system functions
 
@@ -1006,6 +1032,9 @@ is known. The control process goes on meanwhile and keeps the timeout
    `iec60870_client_failover_SUITE` runs them against our server behind two
    proxies and a raw station, `client_fails_over` and `client_switches` against
    lib60870.
-7. TLS client defaults.
+7. **TLS client defaults (done):** `iec60870_client_tls_SUITE` runs the client
+   against our own server with TLS 1.2 and 1.3, including failover, switch and
+   the refusals. Not tested against lib60870, which the interop suites build
+   without TLS.
 8. `set_role/2`, tested with two nodes.
 9. User documentation and an example.

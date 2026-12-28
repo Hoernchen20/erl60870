@@ -16,10 +16,15 @@ there is no library default for those.
 Passing `{verify, verify_none}` explicitly opts out of mutual auth (lab use
 only) — the `fail_if_no_peer_cert` default is then skipped rather than forced
 back on top of it.
+
+`client_opts/1` does the same for `m:iec60870_client`, with the options that
+exist for a client. There `verify_peer` also makes `ssl` compare the station's
+certificate with the host connected to.
 """.
 
--export([server_opts/1]).
+-export([server_opts/1, client_opts/1, secure_port/0]).
 
+%% IANA: iec-104-sec
 -define(SECURE_PORT, 19998).
 
 %% TLS 1.2 names (OpenSSL style) and TLS 1.3 names (RFC style) coexist in one
@@ -44,11 +49,30 @@ set.
 -spec server_opts(ranch_ssl:opts()) -> ranch_ssl:opts().
 server_opts(Opts) when is_list(Opts) ->
     Verify = proplists:get_value(verify, Opts, verify_peer),
-    Defaults = [{verify, verify_peer},
-                {versions, ['tlsv1.2', 'tlsv1.3']},
-                {ciphers, ?CIPHERS},
-                {port, ?SECURE_PORT}]
-        ++ [{fail_if_no_peer_cert, true} || Verify =:= verify_peer],
+    fill_in(common_defaults()
+            ++ [{port, ?SECURE_PORT}]
+            ++ [{fail_if_no_peer_cert, true} || Verify =:= verify_peer],
+            Opts).
+
+-doc """
+As `server_opts/1`, for the side that connects. The port is not among these
+options, see `secure_port/0`: `ssl:connect/3` would take it for the local one.
+""".
+-spec client_opts([term()]) -> [term()].
+client_opts(Opts) when is_list(Opts) ->
+    fill_in(common_defaults(), Opts).
+
+-doc "The port of IEC 60870-5-104 over TLS.".
+-spec secure_port() -> inet:port_number().
+secure_port() ->
+    ?SECURE_PORT.
+
+common_defaults() ->
+    [{verify, verify_peer},
+     {versions, ['tlsv1.2', 'tlsv1.3']},
+     {ciphers, ?CIPHERS}].
+
+fill_in(Defaults, Opts) ->
     lists:foldl(fun({Key, Default}, Acc) ->
                     case proplists:is_defined(Key, Acc) of
                         true -> Acc;
