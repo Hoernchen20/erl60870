@@ -29,9 +29,10 @@ matching function) is rejected with a negative confirmation; an unimplemented
 `c:clock_sync/3` is acknowledged by default, since accepting a clock sync
 has no unsafe side effect. A short float setpoint or parameter whose value is
 NaN or infinity is rejected without calling the callback, so the callbacks
-always get a number. The read command (C_RD) and test command
-(C_TS_TA_1) are pure protocol mechanics with no semantic action, so they
-have no callback.
+always get a number. A deactivation of P_AC_NA_1 is rejected too, as
+`c:activate_parameter/4` could not tell it from an activation. The read command
+(C_RD) and test command (C_TS_TA_1) are pure protocol mechanics with no semantic
+action, so they have no callback.
 """.
 
 -include_lib("iec60870/include/iec60870_asdu.hrl").
@@ -83,7 +84,8 @@ master connects (with its address; always the first event of a connection),
 -doc """
 `select` is called for the select half (S/E = 1) of a select-before-operate
 sequence; the library enforces the select timeout and that the matching
-operate is identical to what was selected (`docs/DESIGN.md` section 7).
+operate is identical to what was selected (`docs/DESIGN.md` section 7). The
+callback is not told when a select times out or is cancelled by the client.
 """.
 -callback select(Command :: iec60870_command:command(), CbState :: term()) ->
     {accept, CbState :: term()} | {reject, iec60870_cot:cot(), CbState :: term()}.
@@ -118,7 +120,9 @@ the `m:iec60870_type` moduledoc).
 
 -doc """
 `activate_parameter` answers a P_AC_NA_1 (parameter activation); `Qpa` is
-`not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`.
+`not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`. It is
+called for an activation (COT 6) only; the library rejects a deactivation (COT 8)
+itself.
 """.
 -callback activate_parameter(Coa :: 0..65535, Ioa :: non_neg_integer(),
                              Qpa :: term(), CbState :: term()) ->

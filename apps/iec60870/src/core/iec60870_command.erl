@@ -5,7 +5,7 @@ Command decode/match/mirror helpers (`docs/DESIGN.md` section 7).
 Pure and transport-free, like `m:iec60870_point` and `m:iec60870_batch`: it
 turns a decoded single-object `#asdu{}` into the public command map the
 `select/2` / `execute/2` callbacks see, decides whether an operate matches an
-outstanding select, and builds the `act_con` / `act_term` mirror ASDU. For a
+outstanding select, and builds the mirror ASDU that answers it. For a
 client, `reply/2` tells what a received ASDU says about a request. The
 protocol mechanics (timers, callback dispatch, the connection owner) live in
 `m:iec60870_server_ctl`.
@@ -92,9 +92,9 @@ matches(Selected, Operate) ->
         qualifier_sans_select(maps:get(qualifier, Operate)).
 
 -doc """
-Build the `act_con` / `act_term` mirror of a received command ASDU: same
-common address, originator address, test bit and (single) object, cause of
-transmission and P/N bit replaced.
+Build the mirror (`act_con`, `act_term`, `deact_con`) of a received command
+ASDU: same common address, originator address, test bit and (single) object,
+cause of transmission and P/N bit replaced.
 """.
 -spec mirror(#asdu{}, iec60870_cot:cot(), boolean()) -> #asdu{}.
 mirror(#asdu{} = Asdu, Cot, Negative) when is_boolean(Negative) ->

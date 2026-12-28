@@ -24,6 +24,7 @@
          end_of_init_reported/1, test_data_marked/1, startdt_unconfirmed/1,
          local_ip_used/1]).
 -export([commands/1, command_rejected/1, select_then_execute/1, select_and_execute/1,
+         select_then_cancel/1,
          select_refused/1, command_takes_time/1, command_fails/1, counters/1, reads/1,
          sets_clock/1, tests_station/1, parameters/1, unknown_station_command/1]).
 -export([command_not_active/1, command_times_out/1, command_not_terminated/1,
@@ -53,7 +54,7 @@ groups() ->
                group_crash_reconnects, stop_and_start_again, embedded, bad_config,
                failing_callback, info_follows_state,
                commands, command_rejected, select_then_execute, select_and_execute,
-               select_refused, command_takes_time, command_fails, counters, reads,
+               select_then_cancel, select_refused, command_takes_time, command_fails, counters, reads,
                sets_clock, tests_station, parameters, unknown_station_command]},
      {raw, [no_interrogation_wanted, interrogate_not_active, interrogation_times_out,
             data_extends_timeout, interrogation_interrupted, same_station_in_turn,
@@ -316,6 +317,17 @@ select_and_execute(Config) ->
     {execute, #{ioa := 1000, select := false}} = iec60870_client_test_station:next(),
     ok = iec60870_client_test_station:quiet().
 
+%% The other value would be rejected if the select were still armed.
+select_then_cancel(Config) ->
+    ok = start_and_interrogate(Config),
+    {error, {rejected, deact_con}} = command(Config, #{value => true, mode => cancel}),
+    ok = command(Config, #{value => true, mode => select}),
+    {select, #{ioa := 1000}} = iec60870_client_test_station:next(),
+    ok = command(Config, #{value => true, mode => cancel}),
+    ok = iec60870_client_test_station:quiet(),
+    ok = command(Config, #{value => false, mode => execute}),
+    {execute, #{ioa := 1000, value := false}} = iec60870_client_test_station:next().
+
 select_refused(Config) ->
     ok = start_and_interrogate(Config),
     {error, {select_failed, {rejected, act_con}}} =
@@ -383,16 +395,17 @@ parameters(Config) ->
     Name = ?config(name, Config),
     ok = start_and_interrogate(Config),
     Parameter = #{type => p_me_nc_1, coa => 1, ioa => 200, value => 2.5, kind => high_limit},
-    %% twice: our server sends a termination too, which must not disturb
-    [begin
-         ok = iec60870_client:set_parameter(Name, Parameter),
-         {set_parameter, 1, 200, 2.5, #{kind := high_limit, in_operation := true}} =
-             iec60870_client_test_station:next()
-     end || _ <- [1, 2]],
-    ok = iec60870_client:activate_parameter(
-           Name, #{coa => 1, ioa => 200, qualifier => act_deact_persistent_cyclic}),
+    ok = iec60870_client:set_parameter(Name, Parameter),
+    {set_parameter, 1, 200, 2.5, #{kind := high_limit, in_operation := true}} =
+        iec60870_client_test_station:next(),
+    Activation = #{coa => 1, ioa => 200, qualifier => act_deact_persistent_cyclic},
+    ok = iec60870_client:activate_parameter(Name, Activation),
     {activate_parameter, 1, 200, act_deact_persistent_cyclic} =
-        iec60870_client_test_station:next().
+        iec60870_client_test_station:next(),
+    %% the station's callback is not asked: it could take it for an activation
+    {error, {rejected, deact_con}} =
+        iec60870_client:activate_parameter(Name, Activation#{action => deactivate}),
+    ok = iec60870_client_test_station:quiet().
 
 unknown_station_command(Config) ->
     ok = start_and_interrogate(Config),

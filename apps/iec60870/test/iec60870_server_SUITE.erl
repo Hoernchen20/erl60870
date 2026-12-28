@@ -22,6 +22,7 @@
          select_before_operate/1, select_rejected/1,
          operate_mismatched_select/1, select_timeout_expires/1,
          async_command_ok/1, async_command_error/1, command_unknown_coa/1,
+         cancel_select/1, cancel_without_select/1, cancel_mismatched_select/1,
          clock_sync_command/1, clock_sync_no_confirm/1]).
 
 -export([counter_interrogation_station/1, counter_interrogation_group/1,
@@ -34,6 +35,7 @@
          background_scan_untimed/1, interrogation_untimed/1,
          parameter_set_ok/1, parameter_set_rejected/1,
          parameter_set_no_callback/1, parameter_activate_ok/1,
+         parameter_deactivate_rejected/1,
          setpoint_non_finite/1, select_non_finite/1, parameter_non_finite/1,
          spontaneous_nan/1]).
 -export([connection_events/1]).
@@ -59,6 +61,7 @@ all() ->
      direct_single_command, direct_command_rejected, select_before_operate,
      select_rejected, operate_mismatched_select, select_timeout_expires,
      async_command_ok, async_command_error, command_unknown_coa,
+     cancel_select, cancel_without_select, cancel_mismatched_select,
      clock_sync_command, clock_sync_no_confirm,
      counter_interrogation_station, counter_interrogation_group,
      counter_interrogation_freeze_reset, counter_interrogation_unknown_coa,
@@ -67,7 +70,7 @@ all() ->
      test_command_ok, test_command_unknown_coa,
      end_of_init_on_connect, end_of_init_disabled, background_scan_always_sent,
      parameter_set_ok, parameter_set_rejected, parameter_set_no_callback,
-     parameter_activate_ok,
+     parameter_activate_ok, parameter_deactivate_rejected,
      setpoint_non_finite, select_non_finite, parameter_non_finite,
      spontaneous_nan,
      remove_point, remove_unknown_point, remove_is_ordered_with_updates,
@@ -121,10 +124,14 @@ server_config(TC, TestPid) when TC =:= direct_single_command;
                                 TC =:= async_command_ok;
                                 TC =:= async_command_error;
                                 TC =:= command_unknown_coa;
+                                TC =:= cancel_select;
+                                TC =:= cancel_without_select;
+                                TC =:= cancel_mismatched_select;
                                 TC =:= clock_sync_command;
                                 TC =:= parameter_set_ok;
                                 TC =:= parameter_set_rejected;
                                 TC =:= parameter_activate_ok;
+                                TC =:= parameter_deactivate_rejected;
                                 TC =:= setpoint_non_finite;
                                 TC =:= select_non_finite;
                                 TC =:= parameter_non_finite;
@@ -440,6 +447,75 @@ command_unknown_coa(Config) ->
                  recv_asdu(S)),
     ok = expect_no_cb(300).
 
+%% Selected, cancelled, then operated with another value: were the select still
+%% armed, the operate would be rejected as a mismatch.
+cancel_select(Config) ->
+    S = active(Config),
+    lists:foldl(
+      fun({Type, Value, Other}, {NS, NR}) ->
+              Obj = fun(V, Select) ->
+                            #object{ioa = 100, value = V,
+                                    qualifier = #{select => Select, ql_key(Type) => 3}}
+                    end,
+              send_i(S, NS, NR, cmd_asdu(Type, 1, Obj(Value, true))),
+              ?assertMatch({select, #{type := Type}}, recv_cb()),
+              ?assertMatch(#asdu{type = Type, cot = act_con, negative = false},
+                           recv_asdu(S)),
+              send_i(S, NS + 1, NR + 1, deact_asdu(Type, 1, Obj(Value, true))),
+              ?assertMatch(#asdu{type = Type, cot = deact_con, negative = false,
+                                 objects = [#object{ioa = 100,
+                                                    qualifier = #{select := true}}]},
+                           recv_asdu(S)),
+              send_i(S, NS + 2, NR + 2, cmd_asdu(Type, 1, Obj(Other, false))),
+              ?assertMatch({execute, #{type := Type}}, recv_cb()),
+              ?assertMatch(#asdu{type = Type, cot = act_con, negative = false},
+                           recv_asdu(S)),
+              ?assertMatch(#asdu{type = Type, cot = act_term, negative = false},
+                           recv_asdu(S)),
+              {NS + 3, NR + 4}
+      end, {0, 1}, [{c_sc_na_1, true, false}, {c_dc_na_1, 2, 1}, {c_rc_na_1, 1, 2},
+                    {c_se_na_1, 100, 200}, {c_se_nb_1, 100, 200}, {c_se_nc_1, 0.1, 0.2}]).
+
+ql_key(Type) when Type =:= c_se_na_1; Type =:= c_se_nb_1; Type =:= c_se_nc_1 -> ql;
+ql_key(_) -> qu.
+
+%% Nothing selected, already cancelled, or an unknown common address.
+cancel_without_select(Config) ->
+    S = active(Config),
+    Obj = iec60870_asdu:single_command(100, true, #{select => true}),
+    send_i(S, 0, 0, deact_asdu(c_sc_na_1, 1, Obj)),
+    ?assertMatch(#asdu{type = c_sc_na_1, cot = deact_con, negative = true},
+                 recv_asdu(S)),
+    send_i(S, 1, 0, cmd_asdu(c_sc_na_1, 1, Obj)),
+    ?assertMatch({select, _}, recv_cb()),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, recv_asdu(S)),
+    send_i(S, 2, 0, deact_asdu(c_sc_na_1, 99, Obj)),
+    ?assertMatch(#asdu{coa = 99, cot = deact_con, negative = true}, recv_asdu(S)),
+    send_i(S, 3, 0, deact_asdu(c_sc_na_1, 1, Obj)),
+    ?assertMatch(#asdu{coa = 1, cot = deact_con, negative = false}, recv_asdu(S)),
+    send_i(S, 4, 0, deact_asdu(c_sc_na_1, 1, Obj)),
+    ?assertMatch(#asdu{cot = deact_con, negative = true}, recv_asdu(S)),
+    ok = expect_no_cb(300).
+
+%% A deactivation of something else leaves the select armed: another value, or
+%% S/E = 0, which names an execution. The last operate shows it: it does not
+%% match the select and is rejected.
+cancel_mismatched_select(Config) ->
+    S = active(Config),
+    Obj = fun(Value, Select) ->
+                  iec60870_asdu:single_command(100, Value, #{select => Select})
+          end,
+    send_i(S, 0, 0, cmd_asdu(c_sc_na_1, 1, Obj(true, true))),
+    ?assertMatch({select, _}, recv_cb()),
+    ?assertMatch(#asdu{cot = act_con, negative = false}, recv_asdu(S)),
+    send_i(S, 1, 0, deact_asdu(c_sc_na_1, 1, Obj(false, true))),
+    ?assertMatch(#asdu{cot = deact_con, negative = true}, recv_asdu(S)),
+    send_i(S, 2, 0, deact_asdu(c_sc_na_1, 1, Obj(true, false))),
+    ?assertMatch(#asdu{cot = deact_con, negative = true}, recv_asdu(S)),
+    send_i(S, 3, 0, cmd_asdu(c_sc_na_1, 1, Obj(false, false))),
+    ?assertMatch(#asdu{cot = act_con, negative = true}, recv_asdu(S)),
+    ok = expect_no_cb(300).
+
 %%%===================================================================
 %%% Clock sync (C_CS_NA_1)
 %%%===================================================================
@@ -641,8 +717,8 @@ parameter_set_ok(Config) ->
     ?assertMatch({set_parameter, 1, 100, -50, #{kind := low_limit}}, recv_cb()),
     ?assertMatch(#asdu{type = p_me_nb_1, cot = act_con, negative = false},
                  recv_asdu(S)),
-    ?assertMatch(#asdu{type = p_me_nb_1, cot = act_term, negative = false},
-                 recv_asdu(S)).
+    %% no act_term: IEC 60870-5-101, 7.3.5 does not list COT 10 for this type
+    ok = expect_no_data(S, 300).
 
 parameter_set_rejected(Config) ->
     S = active(Config),
@@ -668,8 +744,20 @@ parameter_activate_ok(Config) ->
     ?assertMatch({activate_parameter, 1, 100, act_deact_parameter}, recv_cb()),
     ?assertMatch(#asdu{type = p_ac_na_1, cot = act_con, negative = false},
                  recv_asdu(S)),
-    ?assertMatch(#asdu{type = p_ac_na_1, cot = act_term, negative = false},
-                 recv_asdu(S)).
+    %% no act_term: IEC 60870-5-101, 7.3.5 does not list COT 10 for this type
+    ok = expect_no_data(S, 300).
+
+%% `activate_parameter/4' cannot tell a deactivation from an activation, so it
+%% must not be called for one.
+parameter_deactivate_rejected(Config) ->
+    S = active(Config),
+    Obj = iec60870_asdu:parameter_activation(100, act_deact_parameter),
+    send_i(S, 0, 0, deact_asdu(p_ac_na_1, 1, Obj)),
+    ?assertMatch(#asdu{type = p_ac_na_1, cot = deact_con, negative = true,
+                       objects = [#object{ioa = 100, value = act_deact_parameter}]},
+                 recv_asdu(S)),
+    ok = expect_no_data(S, 300),
+    ok = expect_no_cb(0).
 
 %%%===================================================================
 %%% NaN and infinity in a short float
@@ -890,3 +978,6 @@ c_rd(Coa, Ioa) ->
 
 cmd_asdu(Type, Coa, Obj) ->
     iec60870_asdu:encode(#asdu{type = Type, cot = act, coa = Coa, objects = [Obj]}).
+
+deact_asdu(Type, Coa, Obj) ->
+    iec60870_asdu:encode(#asdu{type = Type, cot = deact, coa = Coa, objects = [Obj]}).
