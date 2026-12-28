@@ -93,8 +93,9 @@ Legend: ✅ supported · — not yet implemented
 | 112 | P_ME_NC_1 | Parameter of measured value, short floating point value | ✅ | ✅ | — |
 | 113 | P_AC_NA_1 | Parameter activation | ✅ | ✅ | — |
 
-The 104 server supports activation (COT 6) of type 113 only: it answers a
-deactivation (COT 8) with a negative `deact_con`.
+Activation (COT 6) and deactivation (COT 8) of type 113 go to separate callbacks
+of the 104 server, `activate_parameter/4` and `deactivate_parameter/4`; the one
+that is missing is rejected.
 
 ## Short floating point values
 

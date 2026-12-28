@@ -35,7 +35,8 @@
          background_scan_untimed/1, interrogation_untimed/1,
          parameter_set_ok/1, parameter_set_rejected/1,
          parameter_set_no_callback/1, parameter_activate_ok/1,
-         parameter_deactivate_rejected/1,
+         parameter_deactivate_ok/1, parameter_deactivate_rejected/1,
+         parameter_deactivate_no_callback/1,
          setpoint_non_finite/1, select_non_finite/1, parameter_non_finite/1,
          spontaneous_nan/1]).
 -export([connection_events/1]).
@@ -46,6 +47,7 @@
 %% with_callback/1)
 -export([init/1, interrogation/3, select/2, execute/2, clock_sync/3,
          counter_interrogation/3, set_parameter/5, activate_parameter/4,
+         deactivate_parameter/4,
          connection_event/2]).
 
 -define(PARAMS, #{t1 => 20000, t2 => 5000, t3 => 60000}).
@@ -70,7 +72,8 @@ all() ->
      test_command_ok, test_command_unknown_coa,
      end_of_init_on_connect, end_of_init_disabled, background_scan_always_sent,
      parameter_set_ok, parameter_set_rejected, parameter_set_no_callback,
-     parameter_activate_ok, parameter_deactivate_rejected,
+     parameter_activate_ok, parameter_deactivate_ok,
+     parameter_deactivate_rejected, parameter_deactivate_no_callback,
      setpoint_non_finite, select_non_finite, parameter_non_finite,
      spontaneous_nan,
      remove_point, remove_unknown_point, remove_is_ordered_with_updates,
@@ -131,6 +134,7 @@ server_config(TC, TestPid) when TC =:= direct_single_command;
                                 TC =:= parameter_set_ok;
                                 TC =:= parameter_set_rejected;
                                 TC =:= parameter_activate_ok;
+                                TC =:= parameter_deactivate_ok;
                                 TC =:= parameter_deactivate_rejected;
                                 TC =:= setpoint_non_finite;
                                 TC =:= select_non_finite;
@@ -279,6 +283,15 @@ set_parameter(Coa, Ioa, Value, Qpm, State) ->
 activate_parameter(Coa, Ioa, Qpa, State) ->
     relay(State, {activate_parameter, Coa, Ioa, Qpa}),
     {ok, State}.
+
+%% ioa 8001: reject the deactivation. ioa 8002: reject it with an invalid cause.
+deactivate_parameter(Coa, Ioa, Qpa, State) ->
+    relay(State, {deactivate_parameter, Coa, Ioa, Qpa}),
+    case Ioa of
+        8001 -> {error, unknown_ioa, State};
+        8002 -> {error, no_such_cause, State};
+        _ -> {ok, State}
+    end.
 
 %% Tagged apart from `{cb, _}': the command cases assert on the next `{cb, _}'.
 connection_event(Event, #{test := TestPid} = State) when is_pid(TestPid) ->
@@ -747,17 +760,40 @@ parameter_activate_ok(Config) ->
     %% no act_term: IEC 60870-5-101, 7.3.5 does not list COT 10 for this type
     ok = expect_no_data(S, 300).
 
-%% `activate_parameter/4' cannot tell a deactivation from an activation, so it
-%% must not be called for one.
-parameter_deactivate_rejected(Config) ->
+%% The unknown common address is refused before the callback is asked.
+parameter_deactivate_ok(Config) ->
     S = active(Config),
     Obj = iec60870_asdu:parameter_activation(100, act_deact_parameter),
-    send_i(S, 0, 0, deact_asdu(p_ac_na_1, 1, Obj)),
-    ?assertMatch(#asdu{type = p_ac_na_1, cot = deact_con, negative = true,
+    send_i(S, 0, 0, deact_asdu(p_ac_na_1, 99, Obj)),
+    ?assertMatch(#asdu{coa = 99, cot = deact_con, negative = true}, recv_asdu(S)),
+    send_i(S, 1, 0, deact_asdu(p_ac_na_1, 1, Obj)),
+    ?assertMatch({deactivate_parameter, 1, 100, act_deact_parameter}, recv_cb()),
+    ?assertMatch(#asdu{type = p_ac_na_1, cot = deact_con, negative = false,
                        objects = [#object{ioa = 100, value = act_deact_parameter}]},
                  recv_asdu(S)),
     ok = expect_no_data(S, 300),
     ok = expect_no_cb(0).
+
+parameter_deactivate_rejected(Config) ->
+    S = active(Config),
+    lists:foreach(
+      fun({NS, Ioa, Cot}) ->
+              Obj = iec60870_asdu:parameter_activation(Ioa, act_deact_parameter),
+              send_i(S, NS, 0, deact_asdu(p_ac_na_1, 1, Obj)),
+              ?assertMatch({deactivate_parameter, 1, Ioa, _}, recv_cb()),
+              ?assertMatch(#asdu{type = p_ac_na_1, cot = Cot, negative = true},
+                           recv_asdu(S))
+      end, [{0, 8001, unknown_ioa}, {1, 8002, deact_con}]).
+
+%% `parameters' in iec60870_client_SUITE covers a callback module that has
+%% `activate_parameter/4' only.
+parameter_deactivate_no_callback(Config) ->
+    S = active(Config),
+    Obj = iec60870_asdu:parameter_activation(100, act_deact_parameter),
+    send_i(S, 0, 0, deact_asdu(p_ac_na_1, 1, Obj)),
+    ?assertMatch(#asdu{type = p_ac_na_1, cot = deact_con, negative = true},
+                 recv_asdu(S)),
+    ok = expect_no_data(S, 300).
 
 %%%===================================================================
 %%% NaN and infinity in a short float

@@ -368,6 +368,9 @@ neither has a callback.
 -callback activate_parameter(Coa, Ioa, qpa(), CbState) ->
       {ok, CbState} | {error, iec60870_cot:cot(), CbState}.
 
+-callback deactivate_parameter(Coa, Ioa, qpa(), CbState) ->
+      {ok, CbState} | {error, iec60870_cot:cot(), CbState}.
+
 -callback connection_event(event(), CbState) -> {ok, CbState}.
       %% event() :: {up | down, peer()} | {activated | deactivated, group()}
 ```
@@ -381,9 +384,10 @@ transmission (typically `act_con`, or one of `unknown_type_id` /
 `unknown_cot` / `unknown_coa` / `unknown_ioa`); an invalid `Cot` falls back to
 `act_con` rather than crash the connection. No callback module, or one that
 doesn't export `select/2` / `execute/2`, rejects every command — accepting by
-default would be unsafe. `set_parameter/5` / `activate_parameter/4` follow the
-same reject-by-default rule (a parameter write has a real behavioural effect,
-so silently no-op'ing it would be just as unsafe). A missing `clock_sync/3`
+default would be unsafe. `set_parameter/5`, `activate_parameter/4` and
+`deactivate_parameter/4` follow the same reject-by-default rule (a parameter
+write has a real behavioural effect, so silently no-op'ing it would be just as
+unsafe). A missing `clock_sync/3`
 instead **accepts** by default, since acknowledging a clock sync has no unsafe
 side effect; a missing `counter_interrogation/3` falls back to the library's
 own freeze + dump, same as `interrogation/3`.
@@ -515,8 +519,10 @@ monitor direction, for type 113 also 8 and 9, but not 10.
 - **P_AC_NA_1** (113): recv `act` → `activate_parameter/4` (`Qpa` is
   `not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`,
   the decoded QPA) → `act_con` the same way. A deactivation (`deact`, COT 8)
-  always gets a negative `deact_con` (9): `activate_parameter/4` is not told the
-  cause, so passing it on would present a deactivation as an activation.
+  goes to `deactivate_parameter/4` → `deact_con` (9, P/N per result). It is a
+  callback of its own because `activate_parameter/4` is not told the cause:
+  a module that has only that one rejects deactivations instead of taking them
+  for activations.
 
 Neither type is stored in the data model — a parameter write's only effect is
 whatever the callback does with it (e.g. adjusting its own threshold logic);
@@ -927,9 +933,9 @@ is known. The control process goes on meanwhile and keeps the timeout
   60870-5-101, 7.3.5 lists for types 110-112 COT 6 in control direction and 7,
   20-36 and 44-47 in monitor direction, for type 113 also 8 and 9, but not 10.
   One from a station that sends it nevertheless is ignored.
-- **Our own server** refuses to deactivate a parameter (section 7):
-  `activate_parameter/2` with `action => deactivate` returns
-  `{error, {rejected, deact_con}}`.
+- **Our own server** refuses to deactivate a parameter unless its callback
+  module has `deactivate_parameter/4` (section 7): `activate_parameter/2` with
+  `action => deactivate` returns `{error, {rejected, deact_con}}`.
 - **Not supported:** parameters that a station reports in an interrogation (COT
   20-36, same clause). The client ignores them.
 - **One request per type, common address and object address**; a second one is

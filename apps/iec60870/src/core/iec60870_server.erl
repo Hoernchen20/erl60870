@@ -22,15 +22,14 @@ The callback module is optional. When supplied it may implement
 select-before-operate for C_SC/C_DC/C_RC/C_SE, `docs/DESIGN.md` section 7),
 `c:clock_sync/3` (C_CS), `c:counter_interrogation/3` (C_CI — override or
 supplement the automatic freeze + dump, same shape as `c:interrogation/3`),
-and `c:set_parameter/5` + `c:activate_parameter/4` (P_ME_*/P_AC,
-`docs/DESIGN.md` section 7). A command, parameter write or activation left
+and `c:set_parameter/5`, `c:activate_parameter/4` and
+`c:deactivate_parameter/4` (P_ME_*/P_AC, `docs/DESIGN.md` section 7). A command, parameter write, activation or deactivation left
 unimplemented (no callback module, or the callback doesn't export the
 matching function) is rejected with a negative confirmation; an unimplemented
 `c:clock_sync/3` is acknowledged by default, since accepting a clock sync
 has no unsafe side effect. A short float setpoint or parameter whose value is
 NaN or infinity is rejected without calling the callback, so the callbacks
-always get a number. A deactivation of P_AC_NA_1 is rejected too, as
-`c:activate_parameter/4` could not tell it from an activation. The read command
+always get a number. The read command
 (C_RD) and test command (C_TS_TA_1) are pure protocol mechanics with no semantic
 action, so they have no callback.
 """.
@@ -121,16 +120,26 @@ the `m:iec60870_type` moduledoc).
 -doc """
 `activate_parameter` answers a P_AC_NA_1 (parameter activation); `Qpa` is
 `not_used | act_deact_parameter | act_deact_persistent_cyclic | 0..127`. It is
-called for an activation (COT 6) only; the library rejects a deactivation (COT 8)
-itself.
+called for an activation (COT 6) only, see `c:deactivate_parameter/4`.
 """.
 -callback activate_parameter(Coa :: 0..65535, Ioa :: non_neg_integer(),
                              Qpa :: term(), CbState :: term()) ->
     {ok, CbState :: term()} | {error, iec60870_cot:cot(), CbState :: term()}.
 
+-doc """
+`deactivate_parameter` answers the deactivation (COT 8) of a P_AC_NA_1; `Qpa` as
+for `c:activate_parameter/4`. `{ok, _}` sends a positive `deact_con`, `{error,
+Cot, _}` a negative confirmation with cause `Cot`, typically `deact_con`. Without
+this callback the library rejects every deactivation.
+""".
+-callback deactivate_parameter(Coa :: 0..65535, Ioa :: non_neg_integer(),
+                               Qpa :: term(), CbState :: term()) ->
+    {ok, CbState :: term()} | {error, iec60870_cot:cot(), CbState :: term()}.
+
 -optional_callbacks([interrogation/3, connection_event/2, select/2, execute/2,
                      clock_sync/3, counter_interrogation/3,
-                     set_parameter/5, activate_parameter/4]).
+                     set_parameter/5, activate_parameter/4,
+                     deactivate_parameter/4]).
 
 %%%===================================================================
 %%% API
