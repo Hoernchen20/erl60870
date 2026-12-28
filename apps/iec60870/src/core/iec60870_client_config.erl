@@ -6,13 +6,13 @@ found only while connecting would look like a station that cannot be reached,
 retried for ever.
 """.
 
--export([new/1, endpoint/1, is_station_address/2]).
+-export([new/1, endpoint/2, is_station_address/2]).
 
 -export_type([config/0, endpoint/0, reason/0]).
 
 -doc """
 Where to connect: `host` is an IP address or a host name, `port` defaults to
-2404, and `local_ip` is the source address. A station that assigns redundancy
+2404, or 19998 with TLS, and `local_ip` is the source address. A station that assigns redundancy
 groups by peer address identifies the client by it.
 """.
 -type endpoint() :: #{host := inet:ip_address() | inet:hostname(),
@@ -21,7 +21,7 @@ groups by peer address identifies the client by it.
 
 -doc "A checked configuration. The keys are explained in `m:iec60870_client`.".
 -type config() :: #{endpoints := [endpoint(), ...],
-                    transport_opts := [term()],
+                    transport := {tcp | tls, Options :: [term()]},
                     params := map(),
                     common_addresses := [0..65534, ...],
                     on_activated := [interrogation],
@@ -44,10 +44,12 @@ groups by peer address identifies the client by it.
 new(Config) when is_map(Config) ->
     maybe
         ok ?= known(maps:keys(Config)),
+        {ok, Transport0} ?= check(transport, maps:get(transport, Config, tcp),
+                                  fun transport/1),
+        {ok, {Protocol, _} = Transport} ?= tls_opts(Transport0),
         {ok, Endpoints} ?= required(endpoints, Config),
-        {ok, Checked} ?= check(endpoints, Endpoints, fun endpoints/1),
-        {ok, TransportOpts} ?= check(transport, maps:get(transport, Config, tcp),
-                                     fun transport/1),
+        {ok, Checked} ?= check(endpoints, Endpoints,
+                               fun(V) -> endpoints(V, Protocol) end),
         {ok, Params} ?= check(params, maps:get(params, Config, #{}), fun params/1),
         {ok, Coas0} ?= required(common_addresses, Config),
         CoaSize = maps:get(coa_size, Params, 2),
@@ -67,7 +69,7 @@ new(Config) when is_map(Config) ->
         {ok, Callback} ?= check(callback, Callback0,
                                 fun({M, _} = V) when is_atom(M) -> {ok, V};
                                    (_) -> error end),
-        {ok, #{endpoints => Checked, transport_opts => TransportOpts,
+        {ok, #{endpoints => Checked, transport => Transport,
                params => Params, common_addresses => Coas,
                on_activated => OnActivated, interrogation_timeout => Timeout,
                command_timeout => CommandTimeout,
@@ -75,16 +77,16 @@ new(Config) when is_map(Config) ->
     end.
 
 -doc "Check one endpoint and fill in its default port.".
--spec endpoint(term()) -> {ok, endpoint()} | error.
-endpoint(#{host := Host} = Endpoint0) ->
-    Endpoint = maps:merge(#{port => 2404}, Endpoint0),
+-spec endpoint(term(), tcp | tls) -> {ok, endpoint()} | error.
+endpoint(#{host := Host} = Endpoint0, Protocol) ->
+    Endpoint = maps:merge(#{port => default_port(Protocol)}, Endpoint0),
     Port = maps:get(port, Endpoint),
     ok_if(maps:keys(Endpoint) -- [host, port, local_ip] =:= []
           andalso is_host(Host)
           andalso ?IS_POS(Port) andalso Port =< 65535
           andalso inet:is_ip_address(maps:get(local_ip, Endpoint, {0, 0, 0, 0})),
           Endpoint);
-endpoint(_) ->
+endpoint(_, _) ->
     error.
 
 -doc """
@@ -118,19 +120,41 @@ check(Key, Value, Fun) ->
     end.
 
 %% Each only once: they are told apart by nothing but their contents.
-endpoints([_ | _] = Endpoints) ->
-    Checked = [E || {ok, E} <- lists:map(fun endpoint/1, Endpoints)],
+endpoints([_ | _] = Endpoints, Protocol) ->
+    Checked = [E || Endpoint <- Endpoints, {ok, E} <- [endpoint(Endpoint, Protocol)]],
     ok_if(length(lists:usort(Checked)) =:= length(Endpoints), Checked);
-endpoints(_) ->
+endpoints(_, _) ->
     error.
+
+default_port(tcp) -> 2404;
+default_port(tls) -> iec60870_tls:secure_port().
 
 is_host([_ | _] = Name) -> io_lib:latin1_char_list(Name);
 is_host(Name) when is_atom(Name) -> Name =/= undefined;
 is_host(Ip) -> inet:is_ip_address(Ip).
 
-transport(tcp) -> {ok, []};
-transport({tcp, Opts}) when is_list(Opts) -> {ok, Opts};
+transport(Protocol) when Protocol =:= tcp; Protocol =:= tls -> {ok, {Protocol, []}};
+transport({Protocol, Opts}) when Protocol =:= tcp orelse Protocol =:= tls, is_list(Opts) ->
+    {ok, {Protocol, Opts}};
 transport(_) -> error.
+
+%% The mistakes that are easy to make here, as `ssl' reports its options only on
+%% connecting. The errors name the option and not `transport', whose value may
+%% hold a password.
+tls_opts({tcp, _} = Transport) ->
+    {ok, Transport};
+tls_opts({tls, Opts0}) ->
+    Opts = iec60870_tls:client_opts(Opts0),
+    NeedsCa = proplists:get_value(verify, Opts) =:= verify_peer,
+    HasCa = lists:any(fun(Key) -> proplists:is_defined(Key, Opts) end,
+                      [cacerts, cacertfile]),
+    %% options of a listener. `port' would be the local one here.
+    case [KV || {Key, _} = KV <- Opts,
+                lists:member(Key, [port, fail_if_no_peer_cert])] of
+        [{Key, Value} | _] -> {error, {bad_value, Key, Value}};
+        [] when NeedsCa, not HasCa -> {error, {missing, cacertfile}};
+        [] -> {ok, {tls, Opts}}
+    end.
 
 params(Params) when is_map(Params) ->
     ok_if(maps:keys(Params) -- ?PARAMS =:= []

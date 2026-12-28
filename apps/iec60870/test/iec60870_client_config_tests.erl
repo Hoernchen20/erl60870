@@ -10,7 +10,7 @@ minimal() ->
 
 defaults_test() ->
     ?assertEqual({ok, #{endpoints => [#{host => {10, 0, 0, 5}, port => 2404}],
-                        transport_opts => [],
+                        transport => {tcp, []},
                         params => #{},
                         common_addresses => [1],
                         on_activated => [interrogation],
@@ -31,7 +31,7 @@ everything_test() ->
                           reconnect => #{max => 5000}},
     ?assertMatch({ok, #{endpoints := [#{host := "rtu7.example", port := 2405,
                                        local_ip := {10, 0, 0, 1}}],
-                        transport_opts := [{buffer, 4096}],
+                        transport := {tcp, [{buffer, 4096}]},
                         params := #{k := 6, w := 4, orig_addr := 3},
                         on_activated := [],
                         interrogation_timeout := 5000,
@@ -68,8 +68,9 @@ rejected_test_() ->
              {endpoints, [#{host => {10, 0, 0, 5}, port => 0}]},
              {endpoints, [#{host => {10, 0, 0, 5}, local_ip => "x"}]},
              {endpoints, [#{host => {10, 0, 0, 5}, prot => 2404}]},
-             %% TLS is step 7: must not silently become plain TCP
-             {transport, {tls, []}},
+             %% must not silently become plain TCP
+             {transport, ssl},
+             {transport, {tls, #{}}},
              {command_timeout, 0},
              {common_addresses, []},
              {common_addresses, [1, 1]},
@@ -86,6 +87,28 @@ rejected_test_() ->
              {params, #{coa_size => 3}},
              {params, #{orig_addr => 256}},
              {params, #{t4 => 1}}]].
+
+tls_test() ->
+    Endpoints = [#{host => {10, 0, 0, 5}}, #{host => {10, 0, 0, 5}, port => 2404}],
+    {ok, #{endpoints := Checked, transport := {tls, Opts}}} =
+        new_tls([{cacertfile, "ca.pem"}], #{endpoints => Endpoints}),
+    ?assertEqual([19998, 2404], [Port || #{port := Port} <- Checked]),
+    ?assertEqual(lists:sort(iec60870_tls:client_opts([{cacertfile, "ca.pem"}])),
+                 lists:sort(Opts)).
+
+tls_mistakes_test_() ->
+    Ca = {cacerts, []},
+    [?_assertEqual({error, {missing, cacertfile}}, new_tls([], #{})),
+     ?_assertEqual({error, {missing, cacertfile}},
+                   iec60870_client_config:new((minimal())#{transport => tls})),
+     ?_assertMatch({ok, _}, new_tls([{verify, verify_none}], #{})),
+     ?_assertEqual({error, {bad_value, port, 19998}}, new_tls([Ca, {port, 19998}], #{})),
+     ?_assertEqual({error, {bad_value, fail_if_no_peer_cert, true}},
+                   new_tls([Ca, {fail_if_no_peer_cert, true}], #{}))].
+
+new_tls(Opts, Overrides) ->
+    iec60870_client_config:new(maps:merge((minimal())#{transport => {tls, Opts}},
+                                          Overrides)).
 
 %% With one octet, 255 is the global address; anything above does not fit.
 one_octet_address_test_() ->

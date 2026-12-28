@@ -44,3 +44,19 @@ verify_fun_passed_through_test() ->
 empty_opts_test() ->
     Opts = iec60870_tls:server_opts([]),
     ?assertEqual(5, length(Opts)).
+
+%% `port' and `fail_if_no_peer_cert' are for a listener; `ssl:connect/3' would
+%% bind the one locally and refuse the other.
+client_defaults_test() ->
+    Opts = iec60870_tls:client_opts([{certfile, "client.pem"}]),
+    ?assertEqual([certfile, ciphers, verify, versions],
+                 lists:sort(proplists:get_keys(Opts))),
+    ?assertEqual(verify_peer, proplists:get_value(verify, Opts)),
+    ?assertEqual(['tlsv1.2', 'tlsv1.3'], proplists:get_value(versions, Opts)),
+    ?assertEqual(proplists:get_value(ciphers, iec60870_tls:server_opts([])),
+                 proplists:get_value(ciphers, Opts)).
+
+client_options_win_test() ->
+    Given = [{verify, verify_none}, {versions, ['tlsv1.3']},
+             {ciphers, ["TLS_AES_128_GCM_SHA256"]}],
+    ?assertEqual(Given, iec60870_tls:client_opts(Given)).

@@ -5,8 +5,7 @@ IEC 60870-5-104 (`docs/DESIGN.md` section 14).
 
 > #### In development {: .warning}
 >
-> The client works over plain TCP only, TLS is not there yet. Neither is a
-> redundant client on two nodes.
+> A redundant client on two nodes is not there yet.
 
 A client is a supervision subtree. Start it under the library with
 `iec60870:start_client/2`, or under your own supervisor with `start_link/1`:
@@ -29,10 +28,10 @@ cannot reach its station is not an error: it keeps trying, and
 
 | Key | Default | |
 |---|---|---|
-| `endpoints` | required | a list of `t:iec60870_client_config:endpoint/0`, each different; `port` defaults to 2404. See below for more than one |
+| `endpoints` | required | a list of `t:iec60870_client_config:endpoint/0`, each different; `port` defaults to 2404, with TLS to 19998. See below for more than one |
 | `common_addresses` | required | the stations to interrogate; the global address is not supported |
 | `callback` | required | `{Module, Args}`, a module with this behaviour |
-| `transport` | `tcp` | or `{tcp, Options}` for `gen_tcp:connect/3` |
+| `transport` | `tcp` | or `{tcp, Options}` for `gen_tcp:connect/3`, or `{tls, Options}`, see below |
 | `on_activated` | `[interrogation]` | `[]` to do no interrogation by itself |
 | `interrogation_timeout` | 30000 | ms without any answer or data belonging to the interrogation |
 | `command_timeout` | 10000 | ms to wait for each answer to a command or system function |
@@ -40,6 +39,31 @@ cannot reach its station is not an error: it keeps trying, and
 | `params` | `#{}` | `k`, `w`, `t0` to `t3`, `max_outbox`, `cot_size`, `coa_size`, `ioa_size` (see `t:iec60870_104_conn:params/0`), and `orig_addr`, the originator address sent |
 
 Unknown keys and bad values are refused at the start.
+
+## TLS
+
+`{tls, Options}` takes the options of `ssl:connect/3`. The defaults are those of
+the server, meant for IEC 62351-3: TLS 1.2 and 1.3, forward-secret AEAD ciphers
+and `verify_peer`.
+
+```erlang
+transport => {tls, [{certfile, "client.pem"}, {keyfile, "client.key"},
+                    {cacertfile, "ca.pem"}]}
+```
+
+- `cacertfile` or `cacerts` is required, unless you give `{verify, verify_none}`,
+  which accepts any station and is for lab use only.
+- Give a certificate of the client too: a station with mutual authentication
+  refuses it otherwise. With TLS 1.3 it can do so only after the connection is
+  open, so `connected` may come before `down`.
+- The station's certificate must be issued for the `host` of the endpoint, name or
+  IP address. If it carries another name, state it with
+  `{server_name_indication, "rtu7.example"}`. `{server_name_indication, disable}`
+  turns the comparison off; any certificate of that CA is then accepted.
+- The options apply to all endpoints.
+- What only `ssl` can check, such as a missing file, is reported on every attempt,
+  as `{down, _, {connect_failed, Reason}}`.
+- The handshake counts towards `t0`.
 
 ## Several endpoints
 
@@ -454,11 +478,8 @@ commands before switching.
 -spec switch(client_ref(), iec60870_client_config:endpoint() | map()) ->
           ok | {error, switch_error()}.
 switch(Client, Endpoint) when is_map(Endpoint) ->
-    Group = process(Client, client_group, iec60870_client_group),
-    case iec60870_client_config:endpoint(Endpoint) of
-        {ok, Checked} -> iec60870_client_group:switch(Group, Checked);
-        error -> {error, unknown_endpoint}
-    end.
+    iec60870_client_group:switch(process(Client, client_group, iec60870_client_group),
+                                 Endpoint).
 
 -doc "A snapshot of the client's connections, for monitoring.".
 -spec info(client_ref()) -> info().

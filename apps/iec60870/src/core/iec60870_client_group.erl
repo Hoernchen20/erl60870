@@ -47,6 +47,7 @@ each connection is kept in its `#link{}`.
     %% all endpoints as configured
     order              :: [endpoint(), ...],
     links              :: #{endpoint() => #link{}},
+    protocol           :: tcp | tls,
     conn_opts          :: map(),
     limits             :: #{min := pos_integer(), max := pos_integer()},
     ctl                :: pid() | undefined,
@@ -79,7 +80,7 @@ attach(Group) ->
 See `iec60870_client:switch/2`. There is no timeout here: the connections give up
 after t1.
 """.
--spec switch(pid(), endpoint()) -> ok | {error, iec60870_client:switch_error()}.
+-spec switch(pid(), map()) -> ok | {error, iec60870_client:switch_error()}.
 switch(Group, Endpoint) ->
     try
         gen_statem:call(Group, {switch, Endpoint}, infinity)
@@ -103,7 +104,7 @@ callback_mode() ->
 
 -spec init({term(), iec60870_client_config:config()}) ->
           {ok, detached, #data{}} | {stop, term()}.
-init({Name, #{endpoints := Endpoints, transport_opts := TOpts, params := Params,
+init({Name, #{endpoints := Endpoints, transport := {Protocol, TOpts}, params := Params,
               reconnect := #{min := Min} = Limits}}) ->
     yes = iec60870_registry:register_name({client_group, Name}, self()),
     case iec60870_registry:whereis_name({client_conn_sup, Name}) of
@@ -111,11 +112,12 @@ init({Name, #{endpoints := Endpoints, transport_opts := TOpts, params := Params,
             %% Left over from a crashed predecessor; they close by themselves,
             %% but maybe only after the new one has sent STARTDT.
             ok = iec60870_client_conn_sup:stop_all(ConnSup),
-            ConnOpts = #{owner => self(), transport_opts => TOpts,
+            ConnOpts = #{owner => self(), transport => ranch_transport(Protocol),
+                         transport_opts => TOpts,
                          params => maps:remove(orig_addr, Params)},
             {ok, detached, #data{conn_sup = ConnSup, order = Endpoints,
                                  links = #{E => #link{delay = Min} || E <- Endpoints},
-                                 conn_opts = ConnOpts, limits = Limits}};
+                                 protocol = Protocol, conn_opts = ConnOpts, limits = Limits}};
         undefined ->
             {stop, {conn_sup_not_registered, Name}}
     end.
@@ -130,7 +132,12 @@ handle_event({call, {Ctl, _} = From}, attach, _State, Data0) ->
     ok = repeat_events(Data),
     {keep_state, Data, [{reply, From, ok}]};
 
-handle_event({call, From}, {switch, Endpoint}, State, #data{links = Links} = Data) ->
+handle_event({call, From}, {switch, Endpoint0}, State,
+             #data{links = Links, protocol = Protocol} = Data) ->
+    Endpoint = case iec60870_client_config:endpoint(Endpoint0, Protocol) of
+                   {ok, Checked} -> Checked;
+                   error -> undefined
+               end,
     case {Links, State} of
         {_, _} when not is_map_key(Endpoint, Links) ->
             {keep_state_and_data, [{reply, From, {error, unknown_endpoint}}]};
@@ -234,6 +241,9 @@ end_switch(_Endpoint, _Result, Data) ->
 %%%===================================================================
 %%% Internal
 %%%===================================================================
+
+ranch_transport(tcp) -> ranch_tcp;
+ranch_transport(tls) -> ranch_ssl.
 
 open(Endpoint, #data{conn_sup = Sup, conn_opts = Opts, links = Links} = Data) ->
     #{Endpoint := Link} = Links,
